@@ -7,8 +7,12 @@ Läuft komplett auf CPU, ohne PyG/DGL. Datensatz erzeugen und trainieren dauert 
 ## Installation
 
 ```bash
-pip install cadquery-ocp torch numpy matplotlib
+./setup.sh               # legt .venv an und installiert requirements.txt
+./setup.sh --cpu         # optional: PyTorch nur für CPU (kleinerer Download)
+source .venv/bin/activate
 ```
+
+Alternativ manuell: `pip install -r requirements.txt`.
 
 `cadquery-ocp` sind die Python-Bindings für OpenCascade (wie pythonOCC, aber per pip installierbar). Getestet mit OCP 8.0 und Python 3.13. In OCP 8 heißen einige Aufrufe anders als in älteren Tutorials, z. B. `TopoDS.Face(...)` statt `topods.Face(...)` bzw. `TopoDS.Face_s(...)`.
 
