@@ -5,6 +5,7 @@ from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from aag.generate import _box, _cyl, _fillet_vertical, label_faces, CLASSES
 from predict import predict, render
+from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs
 
 L, W, H = 120, 80, 40
 part = _box(0, 0, 0, L, W, H)
@@ -27,3 +28,10 @@ for i in np.where(pred != y)[0]:
     print(f"  face {i}: true {CLASSES[y[i]]}, predicted {CLASSES[pred[i]]} ({prob[i].max():.2f})")
 render(faces, pred, "demo_prediction.png", truth=y,
        title=f"Handgebautes Demoteil – {(pred == y).sum()}/{len(y)} Flächen korrekt")
+
+# Für gui.py: Demoteil als STEP plus Labels (gleiche Flächenreihenfolge) ablegen
+w = STEPControl_Writer()
+w.Transfer(part, STEPControl_AsIs)
+w.Write("examples/demo_part.step")
+np.savez_compressed("examples/demo_part.npz", y=y)
+print("examples/demo_part.step + .npz geschrieben")

@@ -24,6 +24,13 @@ python train.py --out runs/full.pt               # ~4 min, Training + Test-Metri
 python predict.py data/step/part_00050.step --png out.png
 ```
 
+Für Live-Demos gibt es eine kleine GUI (Eingabe, Vorhersage und ggf. Ground Truth nebeneinander, mit der Maus drehbar, Klick auf eine Fläche zeigt die Klassenwahrscheinlichkeiten):
+
+```bash
+python demo.py      # legt einmalig examples/demo_part.step (+ Labels) an
+python gui.py       # optional: python gui.py teil.step
+```
+
 Ablationen:
 
 ```bash
