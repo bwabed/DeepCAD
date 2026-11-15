@@ -1,111 +1,174 @@
 """Inference: STEP file -> AAG -> per-face feature class, plus a colored rendering.
 
     python predict.py part.step --model runs/full.pt --png part.png
+
+Prints the predicted class and its probability for every face. With ``--png``
+the part is rendered with one color per class (see :data:`COLORS`).
+
+Rendering uses a tiny software z-buffer rasterizer instead of matplotlib's 3D
+axes, because matplotlib sorts whole polygons by depth and produces visible
+artefacts (faces shining through each other) on these parts.
 """
 import argparse
+import os
 
 import matplotlib
-matplotlib.use("Agg")
+matplotlib.use("Agg")  # render to file only, no window
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from OCP.BRep import BRep_Tool
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
 from OCP.TopAbs import TopAbs_REVERSED
 from OCP.TopLoc import TopLoc_Location
 
-from aag.generate import CLASSES
-from aag.graph import NODE_DIM, EDGE_DIM, build_aag
+from aag.generate import CLASSES, mesh_shape
+from aag.graph import EDGE_DIM, NODE_DIM, build_aag
 from aag.model import AAGNetLite, collate
 
+# One color per entry of CLASSES (stock = grey).
 COLORS = ["#c8c8c8", "#e6194b", "#f58231", "#3cb44b", "#4363d8", "#911eb4"]
 
 
 def read_step(path):
-    r = STEPControl_Reader()
-    if r.ReadFile(path) != IFSelect_RetDone:
+    """Load a STEP file and return all its roots as one TopoDS_Shape."""
+    reader = STEPControl_Reader()
+    if reader.ReadFile(path) != IFSelect_RetDone:
         raise IOError(path)
-    r.TransferRoots()
-    return r.OneShape()
+    reader.TransferRoots()
+    return reader.OneShape()
+
+
+def load_model(path):
+    """Rebuild an :class:`AAGNetLite` from a checkpoint written by ``train.py`` (eval mode, CPU)."""
+    ckpt = torch.load(path, map_location="cpu")
+    model = AAGNetLite(NODE_DIM, EDGE_DIM, len(CLASSES), use_graph=ckpt["use_graph"])
+    model.load_state_dict(ckpt["state"])
+    model.eval()
+    return model
 
 
 def predict(shape, model_path):
-    ck = torch.load(model_path)
-    model = AAGNetLite(NODE_DIM, EDGE_DIM, len(CLASSES), use_graph=ck["use_graph"])
-    model.load_state_dict(ck["state"])
-    model.eval()
-    g = build_aag(shape)
-    b = collate([g])
-    with torch.no_grad():
-        prob = model(b["x"], b["edge_index"], b["edge_attr"], b["batch"]).softmax(-1).numpy()
-    return g["faces"], prob
+    """Classify every face of ``shape``.
 
+    Returns ``(faces, prob)``: the list of faces (graph node order) and an
+    array [n_faces, n_classes] of class probabilities.
+    """
+    model = load_model(model_path)
+    graph = build_aag(shape)
+    batch = collate([graph])
+    with torch.no_grad():
+        logits = model(batch["x"], batch["edge_index"], batch["edge_attr"], batch["batch"])
+    return graph["faces"], logits.softmax(-1).numpy()
+
+
+# ---------------------------------------------------------------- Rendering
 
 def _mesh(face):
+    """Triangles of an already meshed face as array [n_tris, 3 corners, xyz].
+
+    Triangles are re-wound for reversed faces so that their winding matches
+    the outward normal.
+    """
     loc = TopLoc_Location()
     tri = BRep_Tool.Triangulation_s(face, loc)
     if tri is None:
         return np.zeros((0, 3, 3))
-    tr = loc.Transformation()
-    P = np.array([[q.X(), q.Y(), q.Z()] for q in (tri.Node(i).Transformed(tr) for i in range(1, tri.NbNodes() + 1))])
-    T = np.array([tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1)]) - 1
+    trsf = loc.Transformation()
+    nodes = np.array([[q.X(), q.Y(), q.Z()]
+                      for q in (tri.Node(i).Transformed(trsf) for i in range(1, tri.NbNodes() + 1))])
+    triangles = np.array([tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1)]) - 1  # 1-based -> 0-based
     if face.Orientation() == TopAbs_REVERSED:
-        T = T[:, [0, 2, 1]]
-    return P[T]
+        triangles = triangles[:, [0, 2, 1]]
+    return nodes[triangles]
+
+
+def view_basis(view):
+    """Camera axes for a view given as (azimuth, elevation) in degrees.
+
+    Returns ``(d, right, up)``: ``d`` points from the part towards the viewer,
+    ``right``/``up`` span the image plane (z is world up).
+    """
+    az, el = np.radians(view)
+    d = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
+    right = np.cross([0, 0, 1], d)
+    right /= np.linalg.norm(right)
+    up = np.cross(d, right)
+    return d, right, up
+
+
+def rasterize_triangle(q, size):
+    """Pixels covered by a 2D triangle ``q`` (3x2, pixel coordinates).
+
+    Returns ``(rows, cols, w0, w1, w2)`` for all covered pixels, where the w's
+    are the barycentric coordinates of the pixel centers (for interpolating
+    depth). Returns None for degenerate triangles.
+    """
+    # Bounding box of the triangle, clipped to the image.
+    x0, y0 = np.floor(q.min(0)).astype(int).clip(0, size - 1)
+    x1, y1 = np.ceil(q.max(0)).astype(int).clip(0, size - 1)
+    X, Y = np.meshgrid(np.arange(x0, x1 + 1) + .5, np.arange(y0, y1 + 1) + .5)  # pixel centers
+    den = (q[1, 1] - q[2, 1]) * (q[0, 0] - q[2, 0]) + (q[2, 0] - q[1, 0]) * (q[0, 1] - q[2, 1])
+    if abs(den) < 1e-12:
+        return None
+    w0 = ((q[1, 1] - q[2, 1]) * (X - q[2, 0]) + (q[2, 0] - q[1, 0]) * (Y - q[2, 1])) / den
+    w1 = ((q[2, 1] - q[0, 1]) * (X - q[2, 0]) + (q[0, 0] - q[2, 0]) * (Y - q[2, 1])) / den
+    w2 = 1 - w0 - w1
+    inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+    rows, cols = (Y[inside] - .5).astype(int), (X[inside] - .5).astype(int)
+    return rows, cols, w0[inside], w1[inside], w2[inside]
 
 
 def _raster(tris, cols, view, size=520):
-    """Tiny z-buffer renderer (orthographic, Lambert shading) - avoids matplotlib's depth-sorting artefacts."""
-    az, el = np.radians(view)
-    d = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])   # towards viewer
-    right = np.cross([0, 0, 1], d); right /= np.linalg.norm(right)
-    up = np.cross(d, right)
-    allp = tris.reshape(-1, 3)
-    c = allp.mean(0)
-    uv = np.stack([(allp - c) @ right, (allp - c) @ up], 1)
-    s = 0.9 * size / (2 * np.abs(uv).max())
+    """Tiny z-buffer renderer (orthographic, Lambert shading).
+
+    Args:
+        tris: [n, 3, 3] triangles in world coordinates.
+        cols: one matplotlib color per triangle.
+        view: (azimuth, elevation) in degrees.
+    Returns:
+        RGB image [size, size, 3] with values in [0, 1], white background.
+    """
+    d, right, up = view_basis(view)
+    points = tris.reshape(-1, 3)
+    center = points.mean(0)
+    uv = np.stack([(points - center) @ right, (points - center) @ up], 1)
+    scale = 0.9 * size / (2 * np.abs(uv).max())   # fit the part into 90 % of the image
     img = np.ones((size, size, 3))
-    zb = np.full((size, size), -np.inf)
-    light = d + 0.6 * up + 0.3 * right
+    zbuf = np.full((size, size), -np.inf)          # larger z = closer to the viewer
+    light = d + 0.6 * up + 0.3 * right             # light from slightly above/right of the camera
     light /= np.linalg.norm(light)
     for t, col in zip(tris, cols):
         n = np.cross(t[1] - t[0], t[2] - t[0])
         if np.linalg.norm(n) < 1e-12:
             continue
         n /= np.linalg.norm(n)
-        shade = 0.35 + 0.65 * abs(n @ light)
-        q = np.stack([(t - c) @ right, (t - c) @ up], 1) * s + size / 2
-        z = (t - c) @ d
-        x0, y0 = np.floor(q.min(0)).astype(int).clip(0, size - 1)
-        x1, y1 = np.ceil(q.max(0)).astype(int).clip(0, size - 1)
-        X, Y = np.meshgrid(np.arange(x0, x1 + 1) + .5, np.arange(y0, y1 + 1) + .5)
-        den = (q[1, 1] - q[2, 1]) * (q[0, 0] - q[2, 0]) + (q[2, 0] - q[1, 0]) * (q[0, 1] - q[2, 1])
-        if abs(den) < 1e-12:
+        shade = 0.35 + 0.65 * abs(n @ light)       # ambient + two-sided diffuse
+        q = np.stack([(t - center) @ right, (t - center) @ up], 1) * scale + size / 2
+        z = (t - center) @ d
+        hit = rasterize_triangle(q, size)
+        if hit is None:
             continue
-        w0 = ((q[1, 1] - q[2, 1]) * (X - q[2, 0]) + (q[2, 0] - q[1, 0]) * (Y - q[2, 1])) / den
-        w1 = ((q[2, 1] - q[0, 1]) * (X - q[2, 0]) + (q[0, 0] - q[2, 0]) * (Y - q[2, 1])) / den
-        w2 = 1 - w0 - w1
-        m = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+        yy, xx, w0, w1, w2 = hit
         zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
-        yy, xx = (Y[m] - .5).astype(int), (X[m] - .5).astype(int)
-        zz = zz[m]
-        front = zz > zb[yy, xx]
+        front = zz > zbuf[yy, xx]                  # depth test
         yy, xx = yy[front], xx[front]
-        zb[yy, xx] = zz[front]
+        zbuf[yy, xx] = zz[front]
         img[yy, xx] = np.asarray(matplotlib.colors.to_rgb(col)) * shade
-    return img[::-1]
+    return img[::-1]  # image rows go top-down, our y axis goes up
 
 
 def render(faces, labels, png, title="", truth=None, view=(-55, 32)):
+    """Save a PNG with the part colored by ``labels`` (and by ``truth`` side by side, if given)."""
     panels = [("Prediction", labels)] + ([("Ground truth", truth)] if truth is not None else [])
     fig, axes = plt.subplots(1, len(panels), figsize=(5.2 * len(panels), 5.2))
     axes = np.atleast_1d(axes)
     meshes = [_mesh(f) for f in faces]
-    for ax, (name, lab) in zip(axes, panels):
-        tris = np.concatenate(meshes)
-        cols = [COLORS[l] for m, l in zip(meshes, lab) for _ in range(len(m))]
+    tris = np.concatenate(meshes)
+    for ax, (name, face_labels) in zip(axes, panels):
+        # Every triangle gets the color of the face it belongs to.
+        cols = [COLORS[label] for mesh, label in zip(meshes, face_labels) for _ in range(len(mesh))]
         ax.imshow(_raster(tris, cols, view))
         ax.set_axis_off()
         ax.set_title(name)
@@ -118,16 +181,17 @@ def render(faces, labels, png, title="", truth=None, view=(-55, 32)):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("step")
-    ap.add_argument("--model", default="runs/full.pt")
-    ap.add_argument("--png", default=None)
-    a = ap.parse_args()
-    shape = read_step(a.step)
-    BRepMesh_IncrementalMesh(shape, 0.2, False, 0.3, True)
-    faces, prob = predict(shape, a.model)
-    lab = prob.argmax(-1)
-    for i, (l, p) in enumerate(zip(lab, prob.max(-1))):
-        print(f"face {i:3d}: {CLASSES[l]:13s} ({p:.2f})")
-    if a.png:
-        render(faces, lab, a.png, title=a.step.split("/")[-1])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("step", help="input STEP file")
+    ap.add_argument("--model", default="runs/full.pt", help="checkpoint from train.py")
+    ap.add_argument("--png", default=None, help="optional output image")
+    args = ap.parse_args()
+
+    shape = read_step(args.step)
+    mesh_shape(shape)  # needed for rendering
+    faces, prob = predict(shape, args.model)
+    pred = prob.argmax(-1)
+    for i, (label, p) in enumerate(zip(pred, prob.max(-1))):
+        print(f"face {i:3d}: {CLASSES[label]:13s} ({p:.2f})")
+    if args.png:
+        render(faces, pred, args.png, title=os.path.basename(args.step))

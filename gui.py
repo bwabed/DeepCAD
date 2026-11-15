@@ -17,13 +17,13 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 import torch
 from matplotlib.colors import to_rgb
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from PIL import Image, ImageTk
 
-from aag.generate import CLASSES
-from aag.graph import EDGE_DIM, NODE_DIM, build_aag
-from aag.model import AAGNetLite, collate
-from predict import COLORS, _mesh, read_step
+from aag.generate import CLASSES, mesh_shape
+from aag.graph import build_aag
+from aag.model import collate
+from predict import COLORS, _mesh, rasterize_triangle, read_step, view_basis
+from predict import load_model as _load_model_uncached
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FACE_TYPES = ["Ebene", "Zylinder", "Kegel", "Kugel", "Torus", "sonstige"]
@@ -38,44 +38,43 @@ DEFAULT_VIEW = (-55.0, 32.0)
 
 def raster_ids(tris, tri_face, view, center, radius, size=SIZE):
     """Z-Buffer wie predict._raster, liefert aber pro Pixel den Flächenindex (-1 = Hintergrund)
-    und die Helligkeit. So wird pro Ansicht nur einmal gerastert, eingefärbt wird danach beliebig."""
-    az, el = np.radians(view)
-    d = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
-    right = np.cross([0, 0, 1], d)
-    right /= np.linalg.norm(right)
-    up = np.cross(d, right)
+    und die Helligkeit. So wird pro Ansicht nur einmal gerastert, eingefärbt wird danach beliebig.
+
+    Args:
+        tris:     [n, 3, 3] Dreiecke in Weltkoordinaten.
+        tri_face: [n] Flächenindex je Dreieck.
+        view:     (Azimut, Elevation) in Grad.
+        center, radius: Mittelpunkt und Umkugelradius des Teils. Fest pro Teil,
+                  damit sich die Skalierung beim Drehen nicht ändert.
+    Returns:
+        (fid, shade): Flächen-ID-Bild [size, size] (int) und Helligkeit [size, size].
+    """
+    d, right, up = view_basis(view)
     light = d + 0.6 * up + 0.3 * right
     light /= np.linalg.norm(light)
     s = 0.92 * size / (2 * radius)            # feste Skalierung -> kein "Pumpen" beim Drehen
     fid = np.full((size, size), -1, dtype=np.int32)
     shade = np.zeros((size, size))
-    zb = np.full((size, size), -np.inf)
+    zb = np.full((size, size), -np.inf)       # grösseres z = näher an der Kamera
     for t, f in zip(tris, tri_face):
         n = np.cross(t[1] - t[0], t[2] - t[0])
         nn = np.linalg.norm(n)
-        if nn < 1e-12:
+        if nn < 1e-12:                        # entartetes Dreieck
             continue
-        sh = 0.35 + 0.65 * abs(n @ light) / nn
+        sh = 0.35 + 0.65 * abs(n @ light) / nn   # Umgebungslicht + beidseitiges Lambert
         q = np.stack([(t - center) @ right, (t - center) @ up], 1) * s + size / 2
         z = (t - center) @ d
-        x0, y0 = np.floor(q.min(0)).astype(int).clip(0, size - 1)
-        x1, y1 = np.ceil(q.max(0)).astype(int).clip(0, size - 1)
-        X, Y = np.meshgrid(np.arange(x0, x1 + 1) + .5, np.arange(y0, y1 + 1) + .5)
-        den = (q[1, 1] - q[2, 1]) * (q[0, 0] - q[2, 0]) + (q[2, 0] - q[1, 0]) * (q[0, 1] - q[2, 1])
-        if abs(den) < 1e-12:
+        hit = rasterize_triangle(q, size)
+        if hit is None:
             continue
-        w0 = ((q[1, 1] - q[2, 1]) * (X - q[2, 0]) + (q[2, 0] - q[1, 0]) * (Y - q[2, 1])) / den
-        w1 = ((q[2, 1] - q[0, 1]) * (X - q[2, 0]) + (q[0, 0] - q[2, 0]) * (Y - q[2, 1])) / den
-        w2 = 1 - w0 - w1
-        m = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
-        zz = (w0 * z[0] + w1 * z[1] + w2 * z[2])[m]
-        yy, xx = (Y[m] - .5).astype(int), (X[m] - .5).astype(int)
-        front = zz > zb[yy, xx]
+        yy, xx, w0, w1, w2 = hit
+        zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
+        front = zz > zb[yy, xx]               # Tiefentest
         yy, xx = yy[front], xx[front]
         zb[yy, xx] = zz[front]
         fid[yy, xx] = f
         shade[yy, xx] = sh
-    return fid[::-1], shade[::-1]
+    return fid[::-1], shade[::-1]             # Bildzeilen laufen von oben nach unten
 
 
 def compose(fid, shade, face_rgb, selected=None):
@@ -95,20 +94,23 @@ def compose(fid, shade, face_rgb, selected=None):
 
 # ---------------------------------------------------------------- Daten / Modell
 
-_models = {}
+_models = {}   # Pfad -> geladenes Modell, damit beim Umschalten nicht neu geladen wird
 
 
 def load_model(path):
+    """Modell aus einem Checkpoint laden (mit Cache)."""
     if path not in _models:
-        ck = torch.load(path, map_location="cpu")
-        m = AAGNetLite(NODE_DIM, EDGE_DIM, len(CLASSES), use_graph=ck["use_graph"])
-        m.load_state_dict(ck["state"])
-        m.eval()
-        _models[path] = m
+        _models[path] = _load_model_uncached(path)
     return _models[path]
 
 
 def find_truth(step_path, n_faces):
+    """Ground-Truth-Labels zu einer STEP-Datei suchen, sonst None.
+
+    Gesucht wird eine gleichnamige .npz neben der STEP-Datei (z. B. vom Demoteil)
+    und in data/graphs/ (Teile aus build_dataset.py). Die Labels werden nur
+    verwendet, wenn ihre Anzahl zur Flächenzahl passt.
+    """
     stem = os.path.splitext(os.path.basename(step_path))[0]
     for c in (os.path.splitext(step_path)[0] + ".npz", os.path.join(ROOT, "data", "graphs", stem + ".npz")):
         if os.path.exists(c):
@@ -119,6 +121,7 @@ def find_truth(step_path, n_faces):
 
 
 def sample_files():
+    """Beispiel-STEP-Dateien für die Auswahlliste: examples/ und data/step/."""
     return (sorted(glob.glob(os.path.join(ROOT, "examples", "*.step")))
             + sorted(glob.glob(os.path.join(ROOT, "data", "step", "*.step"))))
 
@@ -126,6 +129,22 @@ def sample_files():
 # ---------------------------------------------------------------- GUI
 
 class App:
+    """Hauptfenster.
+
+    Ablauf: load() liest STEP, baut AAG und Mesh -> run_model() rechnet die
+    Vorhersage -> redraw() zeichnet alle Ansichten. Beim Drehen wird nur neu
+    gerastert (raster_ids), beim Anklicken einer Fläche nur neu eingefärbt
+    (compose), das Modell läuft dabei nicht erneut.
+
+    Wichtige Zustände:
+        g          AAG des geladenen Teils (dict aus build_aag)
+        tris, tri_face  Dreiecksnetz und Flächenindex je Dreieck
+        fid, shade Ergebnis der letzten Rasterung (Flächen-ID- und Helligkeitsbild)
+        pred, prob Vorhersage (Klasse bzw. Wahrscheinlichkeiten je Fläche)
+        truth      Ground-Truth-Labels oder None
+        sel        Index der angeklickten Fläche oder None
+    """
+
     def __init__(self, root, initial=None):
         self.root = root
         root.title("AAG + GNN Feature Recognition")
@@ -211,18 +230,20 @@ class App:
     # ---- Laden & Vorhersage
 
     def open_dialog(self):
+        """Dateidialog öffnen und gewählte STEP-Datei laden."""
         p = filedialog.askopenfilename(initialdir=os.path.join(ROOT, "examples"),
                                        filetypes=[("STEP", "*.step *.stp *.STEP *.STP"), ("Alle", "*")])
         if p:
             self.load(p)
 
     def load(self, path):
+        """STEP laden, vernetzen, AAG bauen, Ground Truth suchen und Vorhersage starten."""
         self.status.set(f"Lade {os.path.basename(path)} …")
         self.root.update_idletasks()
         try:
             t0 = time.time()
             shape = read_step(path)
-            BRepMesh_IncrementalMesh(shape, 0.2, False, 0.3, True)
+            mesh_shape(shape)
             g = build_aag(shape)
             t_aag = time.time() - t0
         except Exception as e:  # noqa: BLE001
@@ -240,12 +261,16 @@ class App:
         self.sel = None
         self.fid = None          # altes Bild/alte Vorhersage gehören zum vorherigen Teil -> erst nach run_model zeichnen
         self.pred = self.prob = None
-        rel = os.path.relpath(path, ROOT)
+        try:
+            rel = os.path.relpath(path, ROOT)
+        except ValueError:       # Windows: Datei auf anderem Laufwerk als das Projekt
+            rel = ".."
         self.file_var.set(rel if not rel.startswith("..") else "")
         self.layout_panels()
         self.run_model()
 
     def run_model(self):
+        """Gewähltes Modell auf das aktuelle Teil anwenden, Legende/Statuszeile aktualisieren, neu zeichnen."""
         if self.g is None or not self.model_var.get():
             return
         name = self.model_var.get()
@@ -278,6 +303,7 @@ class App:
     # ---- Darstellung
 
     def layout_panels(self):
+        """Ansichten anordnen; die Ground-Truth-Ansicht nur, wenn aktiviert und Labels vorhanden."""
         for f, _, _ in self.panels.values():
             f.pack_forget()
         keys = ["input", "pred"]
@@ -289,6 +315,7 @@ class App:
             self.redraw()
 
     def redraw(self, full=False):
+        """Ansichten neu zeichnen. full=True rastert neu (nach Drehen), sonst nur neu einfärben."""
         if self.g is None or self.pred is None:
             return
         if full or self.fid is None:
@@ -304,6 +331,7 @@ class App:
             lbl.image = ph
 
     def schedule_redraw(self):
+        """Neuzeichnen beim nächsten Leerlauf von Tk; fasst viele Mausereignisse zu einem Bild zusammen."""
         if not self.redraw_pending:
             self.redraw_pending = True
 
@@ -313,15 +341,18 @@ class App:
             self.root.after_idle(go)
 
     def reset_view(self):
+        """Kamera auf die Standardansicht zurücksetzen."""
         self.view = list(DEFAULT_VIEW)
         self.redraw(full=True)
 
     # ---- Maus
 
     def on_press(self, ev):
+        """Maustaste gedrückt: Startpunkt merken (drittes Element: wurde schon gezogen?)."""
         self.drag = (ev.x, ev.y, False)
 
     def on_drag(self, ev):
+        """Ziehen dreht die Kamera: horizontal = Azimut, vertikal = Elevation (begrenzt auf ±85°)."""
         if self.drag is None or self.g is None:
             return
         x0, y0, _ = self.drag
@@ -334,6 +365,7 @@ class App:
         self.schedule_redraw()
 
     def on_release(self, ev):
+        """Loslassen ohne Ziehen = Klick: Fläche unter dem Mauszeiger (ab)wählen."""
         moved = self.drag is not None and self.drag[2]
         self.drag = None
         if moved or self.fid is None:
@@ -345,13 +377,14 @@ class App:
             self.redraw()
 
     def update_info(self):
+        """Detailbereich für die ausgewählte Fläche füllen: Typ, Nachbarn, Vorhersage, Balkendiagramm."""
         self.bars.delete("all")
         if self.sel is None or self.g is None:
             self.info_var.set("Klick auf eine Fläche in einer der Ansichten.")
             return
         i = self.sel
         x = self.g["x"][i]
-        ftype = FACE_TYPES[int(np.argmax(x[:6]))]
+        ftype = FACE_TYPES[int(np.argmax(x[:6]))]        # die ersten 6 Attribute sind der Flächentyp-One-Hot
         nb = len(set(self.g["edge_index"][1][self.g["edge_index"][0] == i].tolist()))
         lines = [f"Fläche {i}  ·  {ftype}",
                  f"Nachbarflächen im AAG: {nb}",

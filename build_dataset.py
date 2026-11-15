@@ -1,48 +1,57 @@
-"""Generate N synthetic parts, export STEP + AAG graph (npz) with per-face labels.
+"""Generate N synthetic parts and save their AAG graphs (npz) with per-face labels.
 
-    python build_dataset.py --n 3000 --out data
+    python build_dataset.py --n 4000 --out data
+
+Output layout::
+
+    <out>/graphs/part_00042.npz   x, edge_index, edge_attr (see aag/graph.py), y (class per face)
+    <out>/step/part_00050.step    every k-th part also as STEP (for viewing / predict.py)
+
+Part ``i`` is generated with seed ``i``, so the dataset is reproducible.
+Parts run in parallel on all CPU cores; parts whose geometry fails are skipped.
 """
 import argparse
 import os
 from multiprocessing import Pool
 
 import numpy as np
-from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs
 from OCP.Interface import Interface_Static
+from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
 from aag.generate import make_part
 from aag.graph import build_aag
 
 
-def _work(args):
-    seed, out, save_step = args
+def _work(job):
+    """Build and save one part. Returns its seed on success, None on failure."""
+    seed, out, save_step = job
     try:
         part, labels = make_part(seed)
         g = build_aag(part)
-        if len(labels) != len(g["x"]):
+        if len(labels) != len(g["x"]):   # sanity check: one label per graph node
             return None
         if save_step:
-            w = STEPControl_Writer()
+            writer = STEPControl_Writer()
             Interface_Static.SetCVal_s("write.step.schema", "AP214")
-            w.Transfer(part, STEPControl_AsIs)
-            w.Write(os.path.join(out, "step", f"part_{seed:05d}.step"))
+            writer.Transfer(part, STEPControl_AsIs)
+            writer.Write(os.path.join(out, "step", f"part_{seed:05d}.step"))
         np.savez_compressed(os.path.join(out, "graphs", f"part_{seed:05d}.npz"),
                             x=g["x"], edge_index=g["edge_index"], edge_attr=g["edge_attr"],
                             y=np.asarray(labels, dtype=np.int64))
         return seed
-    except Exception as e:  # noqa: BLE001 - skip broken booleans
+    except Exception:  # noqa: BLE001 - OCC booleans occasionally fail; just skip that part
         return None
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--n", type=int, default=3000)
-    ap.add_argument("--out", default="data")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--n", type=int, default=3000, help="number of parts (seeds 0..n-1)")
+    ap.add_argument("--out", default="data", help="output folder")
     ap.add_argument("--step_every", type=int, default=50, help="save every k-th part as STEP")
-    a = ap.parse_args()
-    os.makedirs(os.path.join(a.out, "graphs"), exist_ok=True)
-    os.makedirs(os.path.join(a.out, "step"), exist_ok=True)
-    jobs = [(s, a.out, s % a.step_every == 0) for s in range(a.n)]
+    args = ap.parse_args()
+    os.makedirs(os.path.join(args.out, "graphs"), exist_ok=True)
+    os.makedirs(os.path.join(args.out, "step"), exist_ok=True)
+    jobs = [(seed, args.out, seed % args.step_every == 0) for seed in range(args.n)]
     with Pool() as pool:
         ok = [r for r in pool.imap_unordered(_work, jobs, chunksize=20) if r is not None]
-    print(f"{len(ok)}/{a.n} parts written to {a.out}")
+    print(f"{len(ok)}/{args.n} parts written to {args.out}")
