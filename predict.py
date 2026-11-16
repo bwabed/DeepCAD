@@ -9,30 +9,56 @@ Rendering uses a tiny software z-buffer rasterizer instead of matplotlib's 3D
 axes, because matplotlib sorts whole polygons by depth and produces visible
 artefacts (faces shining through each other) on these parts.
 """
+
 import argparse
 import os
+from collections.abc import Sequence
 
 import matplotlib
+
 matplotlib.use("Agg")  # render to file only, no window
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from OCP.BRep import BRep_Tool
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
 from OCP.TopAbs import TopAbs_REVERSED
 from OCP.TopLoc import TopLoc_Location
+from OCP.TopoDS import TopoDS_Face, TopoDS_Shape
 
 from aag.generate import CLASSES, mesh_shape
 from aag.graph import EDGE_DIM, NODE_DIM, build_aag
 from aag.model import AAGNetLite, collate
 
 # One color per entry of CLASSES (stock = grey).
-COLORS = ["#c8c8c8", "#e6194b", "#f58231", "#3cb44b", "#4363d8", "#911eb4"]
+COLORS: list[str] = ["#c8c8c8", "#e6194b", "#f58231", "#3cb44b", "#4363d8", "#911eb4"]
+
+#: Camera direction as (azimuth, elevation) in degrees.
+View = Sequence[float]
+#: Class index per face, as list or integer array.
+Labels = Sequence[int] | NDArray[np.integer]
 
 
-def read_step(path):
-    """Load a STEP file and return all its roots as one TopoDS_Shape."""
+def read_step(path: str) -> TopoDS_Shape:
+    """Load a STEP file.
+
+    Parameters
+    ----------
+    path : str
+        Path of the STEP file.
+
+    Returns
+    -------
+    TopoDS_Shape
+        All roots of the file combined into one shape.
+
+    Raises
+    ------
+    IOError
+        If the file cannot be read.
+    """
     reader = STEPControl_Reader()
     if reader.ReadFile(path) != IFSelect_RetDone:
         raise IOError(path)
@@ -40,8 +66,19 @@ def read_step(path):
     return reader.OneShape()
 
 
-def load_model(path):
-    """Rebuild an :class:`AAGNetLite` from a checkpoint written by ``train.py`` (eval mode, CPU)."""
+def load_model(path: str) -> AAGNetLite:
+    """Rebuild a model from a checkpoint written by ``train.py``.
+
+    Parameters
+    ----------
+    path : str
+        Checkpoint file (``dict(state=..., use_graph=...)``).
+
+    Returns
+    -------
+    AAGNetLite
+        Model on the CPU in eval mode.
+    """
     ckpt = torch.load(path, map_location="cpu")
     model = AAGNetLite(NODE_DIM, EDGE_DIM, len(CLASSES), use_graph=ckpt["use_graph"])
     model.load_state_dict(ckpt["state"])
@@ -49,46 +86,91 @@ def load_model(path):
     return model
 
 
-def predict(shape, model_path):
-    """Classify every face of ``shape``.
+def predict(
+    shape: TopoDS_Shape, model_path: str
+) -> tuple[list[TopoDS_Face], NDArray[np.float32]]:
+    """Classify every face of a part.
 
-    Returns ``(faces, prob)``: the list of faces (graph node order) and an
-    array [n_faces, n_classes] of class probabilities.
+    Parameters
+    ----------
+    shape : TopoDS_Shape
+        The part.
+    model_path : str
+        Checkpoint written by ``train.py``.
+
+    Returns
+    -------
+    faces : list of TopoDS_Face
+        The faces in graph node order.
+    prob : ndarray of float32, shape (n_faces, n_classes)
+        Class probabilities per face.
     """
     model = load_model(model_path)
     graph = build_aag(shape)
     batch = collate([graph])
     with torch.no_grad():
-        logits = model(batch["x"], batch["edge_index"], batch["edge_attr"], batch["batch"])
+        logits = model(
+            batch["x"], batch["edge_index"], batch["edge_attr"], batch["batch"]
+        )
     return graph["faces"], logits.softmax(-1).numpy()
 
 
 # ---------------------------------------------------------------- Rendering
 
-def _mesh(face):
-    """Triangles of an already meshed face as array [n_tris, 3 corners, xyz].
+
+def _mesh(face: TopoDS_Face) -> NDArray[np.float64]:
+    """Extract the triangles of an already meshed face.
 
     Triangles are re-wound for reversed faces so that their winding matches
     the outward normal.
+
+    Parameters
+    ----------
+    face : TopoDS_Face
+        Face with triangulation (see :func:`aag.generate.mesh_shape`).
+
+    Returns
+    -------
+    ndarray, shape (n_tris, 3, 3)
+        Corner coordinates (xyz) of every triangle; empty if the face has no mesh.
     """
     loc = TopLoc_Location()
     tri = BRep_Tool.Triangulation_s(face, loc)
     if tri is None:
         return np.zeros((0, 3, 3))
     trsf = loc.Transformation()
-    nodes = np.array([[q.X(), q.Y(), q.Z()]
-                      for q in (tri.Node(i).Transformed(trsf) for i in range(1, tri.NbNodes() + 1))])
-    triangles = np.array([tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1)]) - 1  # 1-based -> 0-based
+    nodes = np.array(
+        [
+            [q.X(), q.Y(), q.Z()]
+            for q in (
+                tri.Node(i).Transformed(trsf) for i in range(1, tri.NbNodes() + 1)
+            )
+        ]
+    )
+    triangles = (
+        np.array([tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1)]) - 1
+    )  # 1-based -> 0-based
     if face.Orientation() == TopAbs_REVERSED:
         triangles = triangles[:, [0, 2, 1]]
     return nodes[triangles]
 
 
-def view_basis(view):
-    """Camera axes for a view given as (azimuth, elevation) in degrees.
+def view_basis(
+    view: View,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Compute the camera axes for a view direction.
 
-    Returns ``(d, right, up)``: ``d`` points from the part towards the viewer,
-    ``right``/``up`` span the image plane (z is world up).
+    Parameters
+    ----------
+    view : View
+        (azimuth, elevation) in degrees; z is world up.
+
+    Returns
+    -------
+    d : ndarray, shape (3,)
+        Unit vector from the part towards the viewer.
+    right, up : ndarray, shape (3,)
+        Unit vectors spanning the image plane.
     """
     az, el = np.radians(view)
     d = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
@@ -98,53 +180,92 @@ def view_basis(view):
     return d, right, up
 
 
-def rasterize_triangle(q, size):
-    """Pixels covered by a 2D triangle ``q`` (3x2, pixel coordinates).
+#: Covered pixels of a triangle: rows, cols and the three barycentric weights.
+PixelHits = tuple[
+    NDArray[np.int_],
+    NDArray[np.int_],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]
 
-    Returns ``(rows, cols, w0, w1, w2)`` for all covered pixels, where the w's
-    are the barycentric coordinates of the pixel centers (for interpolating
-    depth). Returns None for degenerate triangles.
+
+def rasterize_triangle(q: NDArray[np.float64], size: int) -> PixelHits | None:
+    """Find the pixels covered by a 2D triangle.
+
+    Parameters
+    ----------
+    q : ndarray, shape (3, 2)
+        Triangle corners in pixel coordinates.
+    size : int
+        Image width and height.
+
+    Returns
+    -------
+    PixelHits or None
+        ``(rows, cols, w0, w1, w2)`` for all covered pixels, where the w's are
+        the barycentric coordinates of the pixel centers (for interpolating
+        depth). ``None`` for degenerate triangles.
     """
     # Bounding box of the triangle, clipped to the image.
     x0, y0 = np.floor(q.min(0)).astype(int).clip(0, size - 1)
     x1, y1 = np.ceil(q.max(0)).astype(int).clip(0, size - 1)
-    X, Y = np.meshgrid(np.arange(x0, x1 + 1) + .5, np.arange(y0, y1 + 1) + .5)  # pixel centers
-    den = (q[1, 1] - q[2, 1]) * (q[0, 0] - q[2, 0]) + (q[2, 0] - q[1, 0]) * (q[0, 1] - q[2, 1])
+    X, Y = np.meshgrid(
+        np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5
+    )  # pixel centers
+    den = (q[1, 1] - q[2, 1]) * (q[0, 0] - q[2, 0]) + (q[2, 0] - q[1, 0]) * (
+        q[0, 1] - q[2, 1]
+    )
     if abs(den) < 1e-12:
         return None
-    w0 = ((q[1, 1] - q[2, 1]) * (X - q[2, 0]) + (q[2, 0] - q[1, 0]) * (Y - q[2, 1])) / den
-    w1 = ((q[2, 1] - q[0, 1]) * (X - q[2, 0]) + (q[0, 0] - q[2, 0]) * (Y - q[2, 1])) / den
+    w0 = (
+        (q[1, 1] - q[2, 1]) * (X - q[2, 0]) + (q[2, 0] - q[1, 0]) * (Y - q[2, 1])
+    ) / den
+    w1 = (
+        (q[2, 1] - q[0, 1]) * (X - q[2, 0]) + (q[0, 0] - q[2, 0]) * (Y - q[2, 1])
+    ) / den
     w2 = 1 - w0 - w1
     inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
-    rows, cols = (Y[inside] - .5).astype(int), (X[inside] - .5).astype(int)
+    rows, cols = (Y[inside] - 0.5).astype(int), (X[inside] - 0.5).astype(int)
     return rows, cols, w0[inside], w1[inside], w2[inside]
 
 
-def _raster(tris, cols, view, size=520):
-    """Tiny z-buffer renderer (orthographic, Lambert shading).
+def _raster(
+    tris: NDArray[np.float64], cols: Sequence[str], view: View, size: int = 520
+) -> NDArray[np.float64]:
+    """Render triangles with a tiny z-buffer (orthographic, Lambert shading).
 
-    Args:
-        tris: [n, 3, 3] triangles in world coordinates.
-        cols: one matplotlib color per triangle.
-        view: (azimuth, elevation) in degrees.
-    Returns:
-        RGB image [size, size, 3] with values in [0, 1], white background.
+    Parameters
+    ----------
+    tris : ndarray, shape (n, 3, 3)
+        Triangles in world coordinates.
+    cols : sequence of str
+        One matplotlib color per triangle.
+    view : View
+        (azimuth, elevation) in degrees.
+    size : int, default 520
+        Image width and height in pixels.
+
+    Returns
+    -------
+    ndarray, shape (size, size, 3)
+        RGB image with values in [0, 1], white background.
     """
     d, right, up = view_basis(view)
     points = tris.reshape(-1, 3)
     center = points.mean(0)
     uv = np.stack([(points - center) @ right, (points - center) @ up], 1)
-    scale = 0.9 * size / (2 * np.abs(uv).max())   # fit the part into 90 % of the image
+    scale = 0.9 * size / (2 * np.abs(uv).max())  # fit the part into 90 % of the image
     img = np.ones((size, size, 3))
-    zbuf = np.full((size, size), -np.inf)          # larger z = closer to the viewer
-    light = d + 0.6 * up + 0.3 * right             # light from slightly above/right of the camera
+    zbuf = np.full((size, size), -np.inf)  # larger z = closer to the viewer
+    light = d + 0.6 * up + 0.3 * right  # light from slightly above/right of the camera
     light /= np.linalg.norm(light)
     for t, col in zip(tris, cols):
         n = np.cross(t[1] - t[0], t[2] - t[0])
         if np.linalg.norm(n) < 1e-12:
             continue
         n /= np.linalg.norm(n)
-        shade = 0.35 + 0.65 * abs(n @ light)       # ambient + two-sided diffuse
+        shade = 0.35 + 0.65 * abs(n @ light)  # ambient + two-sided diffuse
         q = np.stack([(t - center) @ right, (t - center) @ up], 1) * scale + size / 2
         z = (t - center) @ d
         hit = rasterize_triangle(q, size)
@@ -152,28 +273,64 @@ def _raster(tris, cols, view, size=520):
             continue
         yy, xx, w0, w1, w2 = hit
         zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
-        front = zz > zbuf[yy, xx]                  # depth test
+        front = zz > zbuf[yy, xx]  # depth test
         yy, xx = yy[front], xx[front]
         zbuf[yy, xx] = zz[front]
         img[yy, xx] = np.asarray(matplotlib.colors.to_rgb(col)) * shade
     return img[::-1]  # image rows go top-down, our y axis goes up
 
 
-def render(faces, labels, png, title="", truth=None, view=(-55, 32)):
-    """Save a PNG with the part colored by ``labels`` (and by ``truth`` side by side, if given)."""
-    panels = [("Prediction", labels)] + ([("Ground truth", truth)] if truth is not None else [])
+def render(
+    faces: Sequence[TopoDS_Face],
+    labels: Labels,
+    png: str,
+    title: str = "",
+    truth: Labels | None = None,
+    view: View = (-55, 32),
+) -> None:
+    """Save a PNG of the part colored by class.
+
+    Parameters
+    ----------
+    faces : sequence of TopoDS_Face
+        Meshed faces of the part.
+    labels : Labels
+        Predicted class per face.
+    png : str
+        Output path.
+    title : str, default ""
+        Figure title.
+    truth : Labels, optional
+        Ground-truth class per face; if given, shown as a second panel.
+    view : View, default (-55, 32)
+        (azimuth, elevation) in degrees.
+    """
+    panels = [("Prediction", labels)] + (
+        [("Ground truth", truth)] if truth is not None else []
+    )
     fig, axes = plt.subplots(1, len(panels), figsize=(5.2 * len(panels), 5.2))
     axes = np.atleast_1d(axes)
     meshes = [_mesh(f) for f in faces]
     tris = np.concatenate(meshes)
     for ax, (name, face_labels) in zip(axes, panels):
         # Every triangle gets the color of the face it belongs to.
-        cols = [COLORS[label] for mesh, label in zip(meshes, face_labels) for _ in range(len(mesh))]
+        cols = [
+            COLORS[label]
+            for mesh, label in zip(meshes, face_labels)
+            for _ in range(len(mesh))
+        ]
         ax.imshow(_raster(tris, cols, view))
         ax.set_axis_off()
         ax.set_title(name)
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in COLORS]
-    fig.legend(handles, CLASSES, loc="lower center", ncol=len(CLASSES), fontsize=9, frameon=False)
+    fig.legend(
+        handles,
+        CLASSES,
+        loc="lower center",
+        ncol=len(CLASSES),
+        fontsize=9,
+        frameon=False,
+    )
     fig.suptitle(title)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     fig.savefig(png, dpi=110)
@@ -181,7 +338,9 @@ def render(faces, labels, png, title="", truth=None, view=(-55, 32)):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("step", help="input STEP file")
     ap.add_argument("--model", default="runs/full.pt", help="checkpoint from train.py")
     ap.add_argument("--png", default=None, help="optional output image")
