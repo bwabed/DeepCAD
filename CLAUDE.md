@@ -7,11 +7,18 @@ Antworte auf Deutsch. Gemeinsame Semesterarbeit von Dimitri und einem Kollegen z
 Funktionierender End-to-End-Prototyp für **semantische Segmentierung** (eine Feature-Klasse pro B-Rep-Fläche):
 STEP → B-Rep (OpenCascade) → AAG → GNN → Klasse pro Fläche. Ursprünglich in einer Cloud-Sitzung gebaut, dann hierher kopiert. Nicht unter Git-Versionierung (noch kein Repo).
 
-Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, through_slot, step.
+Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, through_slot, step, cutout, chamfer (neue Klassen hinten angehängt, alte Indizes unverändert).
 
 ## Dateien
 
-- `aag/generate.py` – synthetischer Datensatz im MFCAD-Stil. Quader-Rohteil, 1–5 Features auf zufälligen der 6 Seiten. Tasche mit 50 % verrundeten Ecken. Label pro Fläche: Testpunkt (Schwerpunkt des grössten Netzdreiecks, **auf die Fläche zurückprojiziert**) liegt auf welchem Werkzeugkörper (Abstand < 1e-3)? Werkzeuge in umgekehrter Reihenfolge geprüft, spätere Features gewinnen.
+- `aag/generate.py` – synthetischer Datensatz, Zieldomäne Plattenbearbeitung.
+  - 85 % **Platten** (`_make_panel`): L, B gleichverteilt 100–2000 mm (schmale Streifen möglich), Dicke aus Standardstärken (`PANEL_THICKNESSES`, Schwerpunkt 16/18/19, Mittel ~19 mm). Reihenfolge: Ecken in Draufsicht verrunden/abschrägen → Ausklinkungen (Rechteck mit Fräserradius oder Kreis) → Kantenfasen/-rundungen → 1–8 Features.
+  - Konturbearbeitung (alles, was man von oben in der Aussenkontur sieht) ist **stock** und kommt nicht in die Tool-Liste. Kann sich später ändern.
+  - **chamfer**: schräge Fläche an einer horizontalen Konturkante, 10–60° gegen die Senkrechte, von oben oder unten, 50 % volle Höhe, 60 % volle Kantenlänge (`_chamfer_wedge`). Rundungen horizontaler Kanten (Fillet, `_round_edges`) zählen auch als chamfer; deren Werkzeugkörper wird als `vorher - nachher` rekonstruiert.
+  - Features: through_hole, blind_hole (25 % in Schmalflächen, mittig in der Dicke), pocket und cutout (gleiche Formen: Rechteck, Kreis, Langloch, Ellipse, reguläres Polygon, L, U, freies Polygon; gedreht, polygonale mit Fräserradius), through_slot (20 % geneigte Flanken ±15–45°, Flanken parallel; 25 % schräg in der Draufsicht), step = Falz entlang einer Kante.
+  - 15 % **Quader** wie ursprünglich (`_make_block`, nur alte Klassen, alle 6 Seiten).
+  - Cuts, die ungültig sind oder das Teil in mehrere Solids zerlegen, werden übersprungen (`try_cut`).
+  - Label pro Fläche: Testpunkt (Schwerpunkt des grössten Netzdreiecks, **auf die Fläche zurückprojiziert**) liegt auf welchem Werkzeugkörper (Abstand < 1e-3)? Werkzeuge in umgekehrter Reihenfolge geprüft, spätere Features gewinnen.
 - `aag/graph.py` – B-Rep → AAG. Knoten = Flächen, Kanten = gemeinsame B-Rep-Kanten (beidseitig gespeichert, Nahtkanten übersprungen).
   - Knotenattribute (NODE_DIM=10, bewusst lageinvariant): Flächentyp one-hot (Ebene, Zylinder, Kegel, Kugel, Torus, sonst), log(Fläche/Gesamtfläche), Flächenanteil, Anzahl innerer Loops, Zylinderradius/√Gesamtfläche.
   - Kantenattribute (EDGE_DIM=9): konvex/konkav/glatt, Kurventyp (Linie, Kreis, sonst), log. Länge, cos/sin des Normalenwinkels.
@@ -20,16 +27,19 @@ Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, t
 - `build_dataset.py` – erzeugt N Teile parallel nach `data/graphs/*.npz` (x, edge_index, edge_attr, y), jedes 50. Teil zusätzlich als STEP nach `data/step/`.
 - `train.py` – Split nach Bauteil 80/10/10 (Seed 0), gewichtete CE (√ inverse Häufigkeit), AdamW + OneCycle. Metriken: Face-Accuracy, mIoU, Anteil fehlerfreier Teile. Flags `--no_graph`, `--drop_convexity` für Ablationen.
 - `predict.py` – STEP laden, Vorhersage, Rendering mit eigenem kleinem Z-Buffer-Rasterizer (matplotlibs 3D-Tiefensortierung erzeugte Artefakte).
-- `demo.py` – handgebautes Teil mit allen Klassen, Vergleich Vorhersage vs. Ground Truth → `demo_prediction.png`.
+- `demo.py` – handgebaute Platte (600×400×19) mit allen Klassen plus Konturbearbeitung, Vergleich Vorhersage vs. Ground Truth → `demo_prediction.png`.
 - `runs/` – trainierte Modelle (`full.pt`, `no_graph.pt`, `no_convexity.pt`) plus Logs und Testmetriken. `data/` ist nicht enthalten, mit `build_dataset.py` neu erzeugen (~2 min).
 
-## Ergebnisse (4000 Teile, 400 im Test)
+## Ergebnisse (Platten-Generator, 8 Klassen; 4000 Teile, 400 im Test)
 
 | Variante | Face-Acc. | mIoU | Teile 100 % |
 |---|---|---|---|
-| GNN, volle Attribute | 99.8 % | 99.2 % | 97.5 % |
-| GNN ohne Konvexität | 99.4 % | 98.2 % | 94.0 % |
-| MLP ohne Graph | 68.6 % | 44.7 % | 9.5 % |
+| GNN, volle Attribute | 98.6 % | 96.5 % | 84.0 % |
+| GNN ohne Konvexität | 98.3 % | 95.0 % | 77.0 % |
+| MLP ohne Graph | 50.6 % | 25.9 % | 1.0 % |
+
+Schwächste Klasse: through_hole (IoU 93.4 %), vermutlich Verwechslung mit runden Cutouts und Kreisausklinkungen der Kontur (stock). Training mit lr 2e-3 hatte in Epoche 8 einen kurzen Einbruch (Accuracy 36 %), hat sich erholt; ggf. lr senken oder Gradient Clipping. Demoplatte: 52/52 Flächen korrekt.
+Alter Generator (nur Quader, 6 Klassen) zum Vergleich: 99.8 / 99.2 / 97.5 %.
 
 Werte sind optimistisch, weil Train und Test aus demselben einfachen Generator stammen.
 

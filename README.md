@@ -42,7 +42,7 @@ python train.py --drop_convexity --out runs/no_convexity.pt  # Graph ohne Kanten
 
 | Datei | Inhalt | Roadmap |
 |---|---|---|
-| `aag/generate.py` | Quader-Rohteil, 1–5 Features auf zufälligen Seiten (Durchgangsbohrung, Sackbohrung, Tasche mit/ohne Eckenradius, Durchgangsnut, Absatz). Label pro Fläche über Abstandstest zum Werkzeugkörper. | Phase 7 |
+| `aag/generate.py` | 85 % Platten (100–2000 mm, Standardstärken 6–50 mm, Ø ~19 mm) mit gefräster Aussenkontur, Kantenfasen/-rundungen und 1–8 Features; 15 % Quader wie bisher. Klassen: Durchgangsbohrung, Sackbohrung (auch in Schmalflächen), Tasche, Durchgangsnut (auch schräg), Falz/Absatz, Durchbruch (Cutout), Fase. Label pro Fläche über Abstandstest zum Werkzeugkörper. | Phase 7 |
 | `aag/graph.py` | AAG: Knoten = Flächen, Kanten = gemeinsame B-Rep-Kanten. Konvexität aus Normalen und orientierter Kantentangente. | Phase 1–3 |
 | `aag/model.py` | Edge-conditioned Message Passing (Konvexität in jeder Message), Residual + LayerNorm, globaler Readout. Batching wie in PyG. | Phase 4–5 |
 | `train.py` | Split nach Bauteil 80/10/10, gewichtete Cross-Entropy, Face-Accuracy, mIoU, Anteil fehlerfreier Teile. | Phase 8 |
@@ -57,22 +57,26 @@ Bewusst nur lageunabhängige Größen, damit das Modell rotations- und translati
 
 ## Grenzen und nächste Schritte
 
-- Nur Quader-Rohteile und 5 Feature-Klassen. Für die Arbeit: auf MFCAD++ oder MFInstSeg wechseln (24 Klassen, viel mehr Überschneidungen), Lader schreiben, der deren Labels einliest.
+- Synthetische Platten und Quader mit 7 Feature-Klassen. Für die Arbeit: auf MFCAD++ oder MFInstSeg wechseln (24 Klassen, viel mehr Überschneidungen), Lader schreiben, der deren Labels einliest.
 - Synthetische Daten sind „sauber“. Mit echten Industrieteilen testen, um den Domain Gap zu sehen.
 - Keine Instanzsegmentierung. Nächster Schritt nach AAGNet: paarweise Affinität zwischen Flächen vorhersagen.
 - Keine UV-Grid-Geometrie. Ein kleines CNN auf UV-Samples pro Fläche (UV-Net) wäre die naheliegende Erweiterung.
 - Feature-Parameter (Durchmesser, Tiefe) aus den gruppierten Flächen ableiten.
 
-## Ergebnisse (Testsplit, 400 ungesehene Teile)
+## Ergebnisse (Testsplit, 400 ungesehene Teile, 85 % Platten, 8 Klassen)
 
 | Variante | Face-Accuracy | mIoU | Teile 100 % korrekt |
 |---|---|---|---|
-| GNN, volle Attribute | 99.8 % | 99.2 % | 97.5 % |
-| GNN ohne Kantenkonvexität | 99.4 % | 98.2 % | 94.0 % |
-| MLP pro Fläche, ohne Graph | 68.6 % | 44.7 % | 9.5 % |
+| GNN, volle Attribute | 98.6 % | 96.5 % | 84.0 % |
+| GNN ohne Kantenkonvexität | 98.3 % | 95.0 % | 77.0 % |
+| MLP pro Fläche, ohne Graph | 50.6 % | 25.9 % | 1.0 % |
+
+IoU pro Klasse (volles GNN): stock 98.3, through_hole 93.4, blind_hole 95.8, pocket 97.7, through_slot 97.1, step 96.9, cutout 95.1, chamfer 98.0 %.
+
+Zum Vergleich der alte Generator (nur Quader, 6 Klassen): 99.8 / 99.2 / 97.5 % (GNN), 99.4 / 98.2 / 94.0 % (ohne Konvexität), 68.6 / 44.7 / 9.5 % (MLP).
 
 Die Topologie ist entscheidend: ohne Nachbarschaft kann eine ebene Fläche nicht wissen, ob sie Taschenboden, Nutwand oder Außenfläche ist. Konvexität hilft zusätzlich, das GNN kompensiert ihr Fehlen aber teilweise über den Winkel zwischen den Normalen.
 
-`demo.py` baut ein Teil mit allen Klassen von Hand (nicht aus dem Generator) und vergleicht Vorhersage und Ground Truth: `demo_prediction.png`.
+`demo.py` baut eine Platte mit allen Klassen von Hand (nicht aus dem Generator) und vergleicht Vorhersage und Ground Truth: `demo_prediction.png`.
 
 **Achtung:** Die Werte sind auf synthetischen Daten aus demselben Generator gemessen und daher optimistisch. Aussagekräftig wird es erst auf MFCAD++/MFInstSeg oder echten Teilen.

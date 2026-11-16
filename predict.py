@@ -33,7 +33,16 @@ from aag.graph import EDGE_DIM, NODE_DIM, build_aag
 from aag.model import AAGNetLite, collate
 
 # One color per entry of CLASSES (stock = grey).
-COLORS: list[str] = ["#c8c8c8", "#e6194b", "#f58231", "#3cb44b", "#4363d8", "#911eb4"]
+COLORS: list[str] = [
+    "#c8c8c8",  # stock
+    "#e6194b",  # through_hole
+    "#f58231",  # blind_hole
+    "#3cb44b",  # pocket
+    "#4363d8",  # through_slot
+    "#911eb4",  # step
+    "#f032e6",  # cutout
+    "#42d4f4",  # chamfer
+]
 
 #: Camera direction as (azimuth, elevation) in degrees.
 View = Sequence[float]
