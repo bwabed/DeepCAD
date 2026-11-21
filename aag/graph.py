@@ -93,8 +93,14 @@ class AAG(TypedDict, total=False):
         Source (row 0) and target (row 1) node of every directed edge.
     edge_attr : ndarray of float32, shape (n_edges, EDGE_DIM)
         Edge attributes.
+    pos : ndarray of float32, shape (n_faces, 3)
+        Face centroid divided by sqrt(total area). Not a node attribute (the
+        absolute position is meaningless); only distances between faces are
+        used, by the instance head.
     y : ndarray of int64, shape (n_faces,)
         Class index per face (only in the dataset).
+    inst : ndarray of int64, shape (n_faces,)
+        Instance (machining operation) per face, -1 for stock (only in the dataset).
     faces : list of TopoDS_Face
         The B-Rep face of each node (only from :func:`build_aag`).
     """
@@ -102,7 +108,9 @@ class AAG(TypedDict, total=False):
     x: NDArray[np.float32]
     edge_index: NDArray[np.int64]
     edge_attr: NDArray[np.float32]
+    pos: NDArray[np.float32]
     y: NDArray[np.int64]
+    inst: NDArray[np.int64]
     faces: list[TopoDS_Face]
 
 
@@ -288,6 +296,14 @@ def _node_features(face: TopoDS_Face, total_area: float) -> list[float]:
     ]
 
 
+def _centroid(face: TopoDS_Face) -> tuple[float, float, float]:
+    """Area centroid of a face [model units]."""
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, props)
+    c = props.CentreOfMass()
+    return c.X(), c.Y(), c.Z()
+
+
 def _edge_features(
     edge: TopoDS_Edge, f1: TopoDS_Face, f2: TopoDS_Face, total_area: float
 ) -> list[float]:
@@ -335,7 +351,7 @@ def build_aag(shape: TopoDS_Shape) -> AAG:
     Returns
     -------
     AAG
-        Dict with ``x``, ``edge_index``, ``edge_attr`` and ``faces``; node
+        Dict with ``x``, ``edge_index``, ``edge_attr``, ``pos`` and ``faces``; node
         ``i`` is ``faces[i]``. Every edge is stored in both directions. Face
         order matches :func:`aag.generate.faces_of`.
     """
@@ -350,6 +366,7 @@ def build_aag(shape: TopoDS_Shape) -> AAG:
     total_area = props.Mass()
 
     x = [_node_features(face, total_area) for face in faces]
+    pos = [_centroid(face) for face in faces]
 
     # For every edge: the list of faces that contain it (its "ancestors").
     edge_to_faces = AncestorMap()
@@ -379,5 +396,6 @@ def build_aag(shape: TopoDS_Shape) -> AAG:
         x=np.asarray(x, dtype=np.float32),
         edge_index=np.asarray([src, dst], dtype=np.int64).reshape(2, -1),
         edge_attr=np.asarray(attr, dtype=np.float32).reshape(-1, EDGE_DIM),
+        pos=np.asarray(pos, dtype=np.float32) / math.sqrt(total_area),
         faces=faces,
     )

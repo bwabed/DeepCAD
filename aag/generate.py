@@ -924,12 +924,15 @@ def face_sample_point(face: TopoDS_Face) -> gp_Pnt | None:
     return proj.NearestPoint() if proj.NbPoints() else best
 
 
-def label_faces(part: TopoDS_Shape, tools: list[Tool]) -> list[int]:
-    """Assign a class index to every face of a part.
+def label_faces_and_instances(
+    part: TopoDS_Shape, tools: list[Tool]
+) -> tuple[list[int], list[int]]:
+    """Assign a class and an instance to every face of a part.
 
-    A face gets the class of the *closest* tool body whose distance to the
-    face's sample point is below :data:`ON_TOOL_TOLERANCE`, otherwise 0
-    (stock). On ties the first tool in the list wins.
+    A face belongs to the *closest* tool body whose distance to the face's
+    sample point is below :data:`ON_TOOL_TOLERANCE`; otherwise it is stock.
+    On ties the first tool in the list wins. Every tool body is one instance
+    (one machining operation), even if its faces are not connected.
 
     Parameters
     ----------
@@ -942,23 +945,36 @@ def label_faces(part: TopoDS_Shape, tools: list[Tool]) -> list[int]:
 
     Returns
     -------
-    list of int
-        One class index per face, in the order of :func:`faces_of`.
+    labels : list of int
+        Class index per face, 0 for stock, in the order of :func:`faces_of`.
+    instances : list of int
+        Instance id per face, -1 for stock. Ids are numbered 0, 1, ... in
+        order of first appearance in the face list.
     """
     mesh_shape(part)
-    labels = []
+    labels, tool_ids = [], []
     for face in faces_of(part):
         point = face_sample_point(face)
-        label = 0
+        label, tool_id = 0, -1
         if point is not None:
             vertex = BRepBuilderAPI_MakeVertex(point).Vertex()
             best_dist = ON_TOOL_TOLERANCE
-            for class_idx, tool in tools:
+            for k, (class_idx, tool) in enumerate(tools):
                 dist = BRepExtrema_DistShapeShape(vertex, tool)
                 if dist.IsDone() and dist.Value() < best_dist:
-                    best_dist, label = dist.Value(), class_idx
+                    best_dist, label, tool_id = dist.Value(), class_idx, k
         labels.append(label)
-    return labels
+        tool_ids.append(tool_id)
+    compact: dict[int, int] = {}
+    instances = [
+        -1 if t < 0 else compact.setdefault(t, len(compact)) for t in tool_ids
+    ]
+    return labels, instances
+
+
+def label_faces(part: TopoDS_Shape, tools: list[Tool]) -> list[int]:
+    """Class index per face, see :func:`label_faces_and_instances`."""
+    return label_faces_and_instances(part, tools)[0]
 
 
 # ---------------------------------------------------------------- Main entry point
@@ -1007,8 +1023,10 @@ def _make_panel(rng: random.Random, max_features: int) -> tuple[TopoDS_Shape, li
     return part, tools
 
 
-def make_part(seed: int, max_features: int = 8) -> tuple[TopoDS_Shape, list[int]]:
-    """Generate one random part and its per-face labels.
+def make_part(
+    seed: int, max_features: int = 8
+) -> tuple[TopoDS_Shape, list[int], list[int]]:
+    """Generate one random part with per-face class and instance labels.
 
     Parameters
     ----------
@@ -1024,6 +1042,8 @@ def make_part(seed: int, max_features: int = 8) -> tuple[TopoDS_Shape, list[int]
         The machined solid.
     labels : list of int
         Class index (see :data:`CLASSES`) for every face, in the order of :func:`faces_of`.
+    instances : list of int
+        Instance id (machining operation) for every face, -1 for stock.
 
     Notes
     -----
@@ -1036,5 +1056,5 @@ def make_part(seed: int, max_features: int = 8) -> tuple[TopoDS_Shape, list[int]
     else:
         part, tools = _make_block(rng, min(max_features, 5))
     # Later features overwrite earlier ones on shared faces -> check in reverse order.
-    labels = label_faces(part, list(reversed(tools)))
-    return part, labels
+    labels, instances = label_faces_and_instances(part, list(reversed(tools)))
+    return part, labels, instances

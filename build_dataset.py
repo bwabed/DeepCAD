@@ -4,7 +4,7 @@
 
 Output layout::
 
-    <out>/graphs/part_00042.npz   x, edge_index, edge_attr (see aag/graph.py), y (class per face)
+    <out>/graphs/part_00042.npz   x, edge_index, edge_attr, pos (see aag/graph.py), y (class), inst (instance)
     <out>/step/part_00050.step    every k-th part also as STEP (for viewing / predict.py)
 
 Part ``i`` is generated with seed ``i``, so the dataset is reproducible.
@@ -38,7 +38,7 @@ def _work(job: tuple[int, str, bool]) -> int | None:
     """
     seed, out, save_step = job
     try:
-        part, labels = make_part(seed)
+        part, labels, instances = make_part(seed)
         g = build_aag(part)
         if len(labels) != len(g["x"]):  # sanity check: one label per graph node
             return None
@@ -52,7 +52,9 @@ def _work(job: tuple[int, str, bool]) -> int | None:
             x=g["x"],
             edge_index=g["edge_index"],
             edge_attr=g["edge_attr"],
+            pos=g["pos"],
             y=np.asarray(labels, dtype=np.int64),
+            inst=np.asarray(instances, dtype=np.int64),
         )
         return seed
     except (

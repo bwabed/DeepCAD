@@ -10,6 +10,9 @@ Architecture of :class:`AAGNetLite`::
               h_i  ++  mean_over_graph(h)   (global context appended to every face)
                           |
                         head --> class logits per face
+                          |
+          (optional) inst_emb --> z_i;  pair MLP([|z_i - z_j|, z_i * z_j, pair attrs])
+                          --> logit "faces i and j belong to the same feature instance"
 
 One message-passing step (:class:`EdgeConvLayer`), for target node i and its
 neighbours j::
@@ -22,6 +25,13 @@ only who its neighbours are but also how it is connected to them.
 
 Graphs are batched like in PyG: all graphs of a batch become one large
 disconnected graph, and a ``batch`` vector maps each node to its graph.
+
+Instance segmentation (like AAGNet): for every pair of faces of the same part
+the model predicts whether both belong to the same machining operation.
+Because the node attributes are position-invariant, two identical holes have
+(almost) identical embeddings; the pair MLP therefore also gets invariant pair
+attributes (:data:`PAIR_DIM`): centroid distance and hop distance in the AAG.
+Instances are then formed with :func:`group_instances`.
 """
 
 from __future__ import annotations
@@ -29,6 +39,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 import torch.nn as nn
 from torch import Tensor
@@ -37,6 +48,12 @@ if (
     TYPE_CHECKING
 ):  # only for type hints: keeps this module free of the OCP dependency at runtime
     from aag.graph import AAG
+
+
+#: Pair attributes: centroid distance, log of it, hop distance / MAX_HOP, adjacent flag.
+PAIR_DIM = 4
+#: Hop distances are capped at this value.
+MAX_HOP = 8
 
 
 def mlp(in_dim: int, hidden_dim: int, out_dim: int) -> nn.Sequential:
@@ -138,6 +155,10 @@ class AAGNetLite(nn.Module):
     use_graph : bool, default True
         If False, the graph is ignored and every face is classified from its
         own attributes only (ablation "MLP without graph").
+    instance_head : bool, default False
+        Add the pairwise instance head (see :meth:`pair_logits`).
+    emb_dim : int, default 32
+        Size of the instance embedding ``z``.
     """
 
     def __init__(
@@ -148,6 +169,8 @@ class AAGNetLite(nn.Module):
         dim: int = 96,
         layers: int = 5,
         use_graph: bool = True,
+        instance_head: bool = False,
+        emb_dim: int = 32,
     ) -> None:
         super().__init__()
         self.use_graph = use_graph
@@ -157,11 +180,21 @@ class AAGNetLite(nn.Module):
             [EdgeConvLayer(dim, dim // 2) for _ in range(layers)]
         )
         # With graph, the head sees [own embedding, graph mean embedding].
-        self.head = mlp(2 * dim if use_graph else dim, dim, n_classes)
+        feat_dim = 2 * dim if use_graph else dim
+        self.head = mlp(feat_dim, dim, n_classes)
+        self.instance_head = instance_head
+        if instance_head:
+            self.inst_emb = mlp(feat_dim, dim, emb_dim)
+            self.pair = mlp(2 * emb_dim + PAIR_DIM, dim, 1)
 
     def forward(
-        self, x: Tensor, edge_index: Tensor, edge_attr: Tensor, batch: Tensor
-    ) -> Tensor:
+        self,
+        x: Tensor,
+        edge_index: Tensor,
+        edge_attr: Tensor,
+        batch: Tensor,
+        return_features: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
         """Classify every node of a (batched) graph.
 
         Parameters
@@ -174,23 +207,149 @@ class AAGNetLite(nn.Module):
             Edge attributes.
         batch : Tensor of int64, shape (n_nodes,)
             Graph index (0..n_graphs-1) of every node.
+        return_features : bool, default False
+            Also return the per-node features fed to the heads (input for
+            :meth:`pair_logits`).
 
         Returns
         -------
-        Tensor, shape (n_nodes, n_classes)
-            Logits; apply softmax for probabilities.
+        logits : Tensor, shape (n_nodes, n_classes)
+            Class logits; apply softmax for probabilities.
+        features : Tensor, shape (n_nodes, feat_dim)
+            Only if ``return_features``.
         """
         h = self.enc_n(x)
-        if not self.use_graph:  # ablation: faces classified in isolation
-            return self.head(h)
-        e = self.enc_e(edge_attr)
-        for layer in self.layers:
-            h = layer(h, edge_index, e)
-        # Global readout: mean embedding per graph, appended to each of its nodes.
-        n_graphs = int(batch.max()) + 1
-        count = torch.zeros(n_graphs, 1).index_add_(0, batch, torch.ones(len(batch), 1))
-        graph_mean = torch.zeros(n_graphs, h.size(1)).index_add_(0, batch, h) / count
-        return self.head(torch.cat([h, graph_mean[batch]], dim=-1))
+        if self.use_graph:
+            e = self.enc_e(edge_attr)
+            for layer in self.layers:
+                h = layer(h, edge_index, e)
+            # Global readout: mean embedding per graph, appended to each of its nodes.
+            n_graphs = int(batch.max()) + 1
+            count = torch.zeros(n_graphs, 1).index_add_(
+                0, batch, torch.ones(len(batch), 1)
+            )
+            graph_mean = torch.zeros(n_graphs, h.size(1)).index_add_(0, batch, h) / count
+            h = torch.cat([h, graph_mean[batch]], dim=-1)
+        # else: ablation, faces classified in isolation
+        logits = self.head(h)
+        return (logits, h) if return_features else logits
+
+    def pair_logits(
+        self, features: Tensor, pair_index: Tensor, pair_attr: Tensor
+    ) -> Tensor:
+        """Logit "same instance" for pairs of faces.
+
+        Parameters
+        ----------
+        features : Tensor, shape (n_nodes, feat_dim)
+            From ``forward(..., return_features=True)``.
+        pair_index : Tensor of int64, shape (2, n_pairs)
+            Node pairs (both nodes of the same graph), see :func:`collate`.
+        pair_attr : Tensor, shape (n_pairs, PAIR_DIM)
+            Pair attributes, see :func:`pair_attributes`.
+
+        Returns
+        -------
+        Tensor, shape (n_pairs,)
+            Logits; sigmoid gives the probability of "same instance". The
+            result is symmetric in the two faces.
+        """
+        z = self.inst_emb(features)
+        zi, zj = z[pair_index[0]], z[pair_index[1]]
+        return self.pair(torch.cat([(zi - zj).abs(), zi * zj, pair_attr], -1)).squeeze(-1)
+
+
+def pair_attributes(g: AAG) -> tuple[np.ndarray, np.ndarray]:
+    """All face pairs ``i < j`` of one graph with their pair attributes.
+
+    The result is cached in ``g["_pairs"]``.
+
+    Parameters
+    ----------
+    g : AAG
+        Graph with ``edge_index`` and ``pos``.
+
+    Returns
+    -------
+    pair_index : ndarray of int64, shape (2, n_pairs)
+    pair_attr : ndarray of float32, shape (n_pairs, PAIR_DIM)
+        Centroid distance (in units of sqrt(total area)), its log, hop
+        distance in the AAG / MAX_HOP (capped at 1) and "adjacent" flag.
+    """
+    if "_pairs" in g:
+        return g["_pairs"]  # type: ignore[typeddict-item]
+    n = len(g["x"])
+    adj = np.zeros((n, n), dtype=np.float32)
+    adj[g["edge_index"][0], g["edge_index"][1]] = 1.0
+    # Hop distance by breadth-first expansion of the reachable set.
+    hop = np.full((n, n), MAX_HOP, dtype=np.float32)
+    reach = np.eye(n, dtype=bool)
+    hop[reach] = 0
+    for k in range(1, MAX_HOP):
+        new = ((reach.astype(np.float32) @ adj) > 0) & ~reach
+        hop[new] = k
+        reach |= new
+    i, j = np.triu_indices(n, k=1)
+    dist = np.linalg.norm(g["pos"][i] - g["pos"][j], axis=1)
+    attr = np.stack(
+        [dist, np.log(dist + 1e-3), hop[i, j] / MAX_HOP, adj[i, j]], 1
+    ).astype(np.float32)
+    g["_pairs"] = (np.stack([i, j]).astype(np.int64), attr)  # type: ignore[typeddict-unknown-key]
+    return g["_pairs"]  # type: ignore[typeddict-item]
+
+
+def group_instances(
+    pred: np.ndarray,
+    pair_index: np.ndarray,
+    pair_prob: np.ndarray,
+    threshold: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Form the instances of one part from pairwise "same instance" probabilities.
+
+    Faces predicted as stock (class 0) get no instance. All other faces are
+    merged (union-find) along pairs with probability above ``threshold``;
+    the connected components are the instances. Each instance gets the
+    majority class of its faces.
+
+    Parameters
+    ----------
+    pred : ndarray of int, shape (n_faces,)
+        Predicted class per face.
+    pair_index : ndarray of int, shape (2, n_pairs)
+        Face pairs of this part (local indices).
+    pair_prob : ndarray of float, shape (n_pairs,)
+        Probability "same instance" per pair.
+    threshold : float, default 0.5
+
+    Returns
+    -------
+    inst : ndarray of int, shape (n_faces,)
+        Instance id per face (0, 1, ...), -1 for stock.
+    inst_cls : ndarray of int, shape (n_instances,)
+        Class of every instance.
+    """
+    n = len(pred)
+    parent = list(range(n))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for a, b, p in zip(pair_index[0], pair_index[1], pair_prob):
+        if p > threshold and pred[a] != 0 and pred[b] != 0:
+            parent[find(a)] = find(b)
+    inst = np.full(n, -1, dtype=np.int64)
+    roots: dict[int, int] = {}
+    for f in range(n):
+        if pred[f] != 0:
+            inst[f] = roots.setdefault(find(f), len(roots))
+    inst_cls = np.array(
+        [np.bincount(pred[inst == k]).argmax() for k in range(len(roots))],
+        dtype=np.int64,
+    )
+    return inst, inst_cls
 
 
 def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
@@ -208,7 +367,11 @@ def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
     -------
     dict of str to Tensor
         ``x``, ``edge_index``, ``edge_attr``, ``batch`` (graph index per node)
-        and ``y`` if the graphs had labels.
+        and ``y`` if the graphs had labels. If all graphs have ``pos``, also
+        ``pair_index``/``pair_attr`` (all face pairs within each graph, see
+        :func:`pair_attributes`); with instance labels ``inst`` additionally
+        ``pair_same`` (1 = same instance) and ``pair_mask`` (both faces belong
+        to a feature, i.e. the pair takes part in the instance loss).
     """
     xs, edge_indices, edge_attrs, ys, batch_ids = [], [], [], [], []
     offset = 0
@@ -229,4 +392,21 @@ def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
     )
     if ys:
         out["y"] = torch.cat(ys)
+    if all("pos" in g for g in graphs):
+        pidx, pattr, same, mask = [], [], [], []
+        offset = 0
+        for g in graphs:
+            pi, pa = pair_attributes(g)
+            pidx.append(torch.from_numpy(pi) + offset)
+            pattr.append(torch.from_numpy(pa))
+            if "inst" in g:
+                a, b = g["inst"][pi[0]], g["inst"][pi[1]]
+                same.append(torch.from_numpy((a == b) & (a >= 0)).float())
+                mask.append(torch.from_numpy((a >= 0) & (b >= 0)))
+            offset += len(g["x"])
+        out["pair_index"] = torch.cat(pidx, 1)
+        out["pair_attr"] = torch.cat(pattr)
+        if len(same) == len(graphs):
+            out["pair_same"] = torch.cat(same)
+            out["pair_mask"] = torch.cat(mask)
     return out

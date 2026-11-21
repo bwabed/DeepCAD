@@ -24,9 +24,11 @@ Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, t
   - Kantenattribute (EDGE_DIM=9): konvex/konkav/glatt, Kurventyp (Linie, Kreis, sonst), log. Länge, cos/sin des Normalenwinkels.
   - Konvexität: Tangente der Kante so orientiert wie in Fläche 1, `(n1 × n2) · t > 0` → konvex; Winkel < 2° → glatt. Verifiziert: Quader alle konvex, Taschenrand konvex, Taschenboden/-wände konkav.
 - `aag/model.py` – `AAGNetLite` in reinem PyTorch (kein PyG/DGL). Edge-conditioned Message Passing, 5 Layer, dim 96, Mean+Max-Aggregation, Residual + LayerNorm, globaler Mean-Readout an jeden Knoten angehängt. `collate()` batcht Graphen wie PyG.
-- `build_dataset.py` – erzeugt N Teile parallel nach `data/graphs/*.npz` (x, edge_index, edge_attr, y), jedes 50. Teil zusätzlich als STEP nach `data/step/`.
-- `train.py` – Split nach Bauteil 80/10/10 (Seed 0), gewichtete CE (√ inverse Häufigkeit), AdamW + OneCycle. Metriken: Face-Accuracy, mIoU, Anteil fehlerfreier Teile. Flags `--no_graph`, `--drop_convexity` für Ablationen.
-- `predict.py` – STEP laden, Vorhersage, Rendering mit eigenem kleinem Z-Buffer-Rasterizer (matplotlibs 3D-Tiefensortierung erzeugte Artefakte).
+  - Optionaler **Instanz-Kopf** (`instance_head=True`): Embedding `z` pro Fläche, Paar-MLP auf `[|z_i-z_j|, z_i*z_j, Paarmerkmale]` → Logit „gleiche Instanz“. Paarmerkmale (`pair_attributes`, lageinvariant): Schwerpunktabstand, dessen log, Hop-Distanz im AAG (max. 8), benachbart. Nötig, weil gleiche Features an verschiedenen Orten sonst identische Embeddings haben. `collate()` liefert alle Paare i<j pro Graph. `group_instances()`: Union-Find über Nicht-Stock-Flächen mit p > 0.5, Klasse per Mehrheitsentscheid.
+  - Instanz = eine Bearbeitung (ein Werkzeugkörper), auch wenn ihre Flächen nicht verbunden sind (~8.5 % der Instanzen, v. a. Fase/Falz durch Ausklinkung unterbrochen, Nut durch Cutout getrennt).
+- `build_dataset.py` – erzeugt N Teile parallel nach `data/graphs/*.npz` (x, edge_index, edge_attr, pos = Flächenschwerpunkt/√Gesamtfläche, y, inst = Instanz-ID oder -1), jedes 50. Teil zusätzlich als STEP nach `data/step/`.
+- `train.py` – Split nach Bauteil 80/10/10 (Seed 0), gewichtete CE (√ inverse Häufigkeit), AdamW + OneCycle. Metriken: Face-Accuracy, mIoU, Anteil fehlerfreier Teile. Flags `--no_graph`, `--drop_convexity` für Ablationen. Mit Instanz-Labels zusätzlich BCE auf Paaren von Feature-Flächen (`--lambda_inst`, pos_weight = neg/pos), abschaltbar mit `--no_instance`; Metriken Instanz-P/R/F1 (exakte Flächenmenge + Klasse), Recall getrennter Instanzen, Paar-F1. Gradient Clipping 1.0 (behebt den Loss-Einbruch).
+- `predict.py` – STEP laden, Vorhersage (`predict_instances()` mit Instanzen), Rendering mit eigenem kleinem Z-Buffer-Rasterizer (matplotlibs 3D-Tiefensortierung erzeugte Artefakte).
 - `demo.py` – handgebaute Platte (600×400×19) mit allen Klassen plus Konturbearbeitung, Vergleich Vorhersage vs. Ground Truth → `demo_prediction.png`.
 - `runs/` – trainierte Modelle (`full.pt`, `no_graph.pt`, `no_convexity.pt`) plus Logs und Testmetriken. `data/` ist nicht enthalten, mit `build_dataset.py` neu erzeugen (~2 min).
 
@@ -41,6 +43,8 @@ Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, t
 Schwächste Klasse: through_hole (IoU 93.4 %), vermutlich Verwechslung mit runden Cutouts und Kreisausklinkungen der Kontur (stock). Training mit lr 2e-3 hatte in Epoche 8 einen kurzen Einbruch (Accuracy 36 %), hat sich erholt; ggf. lr senken oder Gradient Clipping. Demoplatte: 52/52 Flächen korrekt.
 Alter Generator (nur Quader, 6 Klassen) zum Vergleich: 99.8 / 99.2 / 97.5 %.
 
+Instanzsegmentierung (Testsplit, Modell noch nicht in `runs/`): Instanz-F1 91.0 % (P 92.4, R 89.7), Recall getrennter Instanzen 65.1 %, Paar-F1 97.4 %; Semantik dabei 98.7 % / mIoU 96.7 % (ohne Instanz-Kopf, mit Clipping: 98.9 % / 97.2 %). Mit wahren Klassen gruppiert nur F1 93.3 % → Fehler kommen vom Gruppieren. Getrennte Instanzen am schwierigsten bei step (10/21 verpasst) und through_slot (14/47). Geplant: Koplanaritäts-Paarmerkmale (|n_i·n_j|, Abstand Schwerpunkt zur Ebene der anderen Fläche).
+
 Werte sind optimistisch, weil Train und Test aus demselben einfachen Generator stammen.
 
 ## Technische Hinweise
@@ -53,7 +57,7 @@ Werte sind optimistisch, weil Train und Test aus demselben einfachen Generator s
 ## Nächste Schritte (offen)
 
 1. Loader für MFCAD++ oder MFInstSeg (AAGNet-Datensatz) schreiben, um auf echten Benchmarks zu messen.
-2. Instanzsegmentierung wie AAGNet: paarweise Affinität zwischen Flächen vorhersagen.
+2. Instanzsegmentierung verbessern (Grundversion umgesetzt, s. o.), Instanzen in der GUI anzeigen.
 3. UV-Grid-Samples pro Fläche plus kleines CNN (UV-Net) als zusätzliche Knotenmerkmale.
 4. Feature-Parameter (Durchmesser, Tiefe) aus gruppierten Flächen ableiten.
 5. Mit echten Industrieteilen den Domain Gap testen.

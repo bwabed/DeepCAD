@@ -30,7 +30,7 @@ from OCP.TopoDS import TopoDS_Face, TopoDS_Shape
 
 from aag.generate import CLASSES, mesh_shape
 from aag.graph import EDGE_DIM, NODE_DIM, build_aag
-from aag.model import AAGNetLite, collate
+from aag.model import AAGNetLite, collate, group_instances
 
 # One color per entry of CLASSES (stock = grey).
 COLORS: list[str] = [
@@ -89,7 +89,13 @@ def load_model(path: str) -> AAGNetLite:
         Model on the CPU in eval mode.
     """
     ckpt = torch.load(path, map_location="cpu")
-    model = AAGNetLite(NODE_DIM, EDGE_DIM, len(CLASSES), use_graph=ckpt["use_graph"])
+    model = AAGNetLite(
+        NODE_DIM,
+        EDGE_DIM,
+        len(CLASSES),
+        use_graph=ckpt["use_graph"],
+        instance_head=ckpt.get("instance_head", False),
+    )
     model.load_state_dict(ckpt["state"])
     model.eval()
     return model
@@ -122,6 +128,53 @@ def predict(
             batch["x"], batch["edge_index"], batch["edge_attr"], batch["batch"]
         )
     return graph["faces"], logits.softmax(-1).numpy()
+
+
+def predict_instances(
+    shape: TopoDS_Shape, model_path: str, threshold: float = 0.5
+) -> tuple[list[TopoDS_Face], NDArray[np.float32], NDArray[np.int64], NDArray[np.int64]]:
+    """Classify every face and group the faces into feature instances.
+
+    Parameters
+    ----------
+    shape : TopoDS_Shape
+        The part.
+    model_path : str
+        Checkpoint with instance head (``train.py`` on data with ``inst``).
+    threshold : float, default 0.5
+        Pair probability above which two faces are merged.
+
+    Returns
+    -------
+    faces : list of TopoDS_Face
+        The faces in graph node order.
+    prob : ndarray of float32, shape (n_faces, n_classes)
+        Class probabilities per face.
+    inst : ndarray of int64, shape (n_faces,)
+        Instance id per face, -1 for stock.
+    inst_cls : ndarray of int64, shape (n_instances,)
+        Class of every instance (majority of its faces).
+
+    Raises
+    ------
+    ValueError
+        If the checkpoint has no instance head.
+    """
+    model = load_model(model_path)
+    if not model.instance_head:
+        raise ValueError(f"{model_path} has no instance head")
+    graph = build_aag(shape)
+    b = collate([graph])
+    with torch.no_grad():
+        logits, feat = model(
+            b["x"], b["edge_index"], b["edge_attr"], b["batch"], return_features=True
+        )
+        pair_prob = torch.sigmoid(model.pair_logits(feat, b["pair_index"], b["pair_attr"]))
+    prob = logits.softmax(-1).numpy()
+    inst, inst_cls = group_instances(
+        prob.argmax(-1), b["pair_index"].numpy(), pair_prob.numpy(), threshold
+    )
+    return graph["faces"], prob, inst, inst_cls
 
 
 # ---------------------------------------------------------------- Rendering
