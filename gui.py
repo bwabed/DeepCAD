@@ -6,6 +6,10 @@ Maus ziehen = Teil drehen (alle Ansichten synchron).
 Klick auf eine Fläche = Details: Flächentyp, Nachbarn, Klassenwahrscheinlichkeiten.
 Ground Truth wird angezeigt, wenn zur STEP-Datei Labels existieren
 (gleichnamige .npz daneben oder in data/graphs/).
+"Farbe: Instanz" färbt jede Feature-Instanz (eine Bearbeitung) einzeln ein;
+das braucht ein Modell mit Instanz-Kopf (z. B. runs/instance.pt). Ein Klick
+hebt dann die ganze Instanz hervor. Problemfälle für die Auswahlliste
+erzeugt ``find_cases.py`` (nach data/cases/).
 """
 
 import glob
@@ -23,7 +27,7 @@ from PIL import Image, ImageTk
 
 from aag.generate import CLASSES, mesh_shape
 from aag.graph import AAG, build_aag
-from aag.model import AAGNetLite, collate
+from aag.model import AAGNetLite, collate, group_instances
 from predict import COLORS, View, _mesh, rasterize_triangle, read_step, view_basis
 from predict import load_model as _load_model_uncached
 
@@ -32,6 +36,7 @@ FACE_TYPES = ["Ebene", "Zylinder", "Kegel", "Kugel", "Torus", "sonstige"]
 PALETTE = np.array([to_rgb(c) for c in COLORS])
 INPUT_RGB = np.array(to_rgb("#b4b9c3"))
 SELECT_RGB = np.array([1.0, 0.85, 0.1])
+STOCK_RGB = np.array(to_rgb(COLORS[0]))
 SIZE = 440  # Kantenlänge einer Ansicht in Pixeln
 DEFAULT_VIEW: View = (-55.0, 32.0)  # (Azimut, Elevation) in Grad
 
@@ -107,7 +112,7 @@ def compose(
     fid: NDArray[np.int32],
     shade: NDArray[np.float64],
     face_rgb: NDArray[np.float64],
-    selected: int | None = None,
+    selected: NDArray[np.bool_] | None = None,
 ) -> Image.Image:
     """Flächen-ID-Bild einfärben, Flächengrenzen zeichnen und die Auswahl markieren.
 
@@ -119,8 +124,8 @@ def compose(
         Helligkeit je Pixel aus :func:`raster_ids`.
     face_rgb : ndarray, shape (n_faces, 3)
         RGB-Farbe je Fläche, Werte in [0, 1].
-    selected : int, optional
-        Index der hervorzuhebenden Fläche.
+    selected : ndarray of bool, shape (n_faces,), optional
+        Hervorzuhebende Flächen.
 
     Returns
     -------
@@ -130,14 +135,36 @@ def compose(
     img = np.ones(fid.shape + (3,))
     m = fid >= 0
     img[m] = face_rgb[fid[m]] * shade[m, None]
-    if selected is not None:
-        s = fid == selected
+    if selected is not None and selected.any():
+        s = m & selected[np.maximum(fid, 0)]
         img[s] = 0.45 * img[s] + 0.55 * SELECT_RGB
     edge = np.zeros_like(m)
     edge[1:, :] |= fid[1:, :] != fid[:-1, :]
     edge[:, 1:] |= fid[:, 1:] != fid[:, :-1]
     img[edge] *= 0.5
     return Image.fromarray((img.clip(0, 1) * 255).astype(np.uint8))
+
+
+def instance_colors(inst: NDArray[np.int64]) -> NDArray[np.float64]:
+    """Eine gut unterscheidbare Farbe je Instanz, stock (-1) grau.
+
+    Parameters
+    ----------
+    inst : ndarray of int, shape (n_faces,)
+        Instanz je Fläche, -1 = stock.
+
+    Returns
+    -------
+    ndarray, shape (n_faces, 3)
+        RGB je Fläche.
+    """
+    from colorsys import hsv_to_rgb
+
+    rgb = np.tile(STOCK_RGB, (len(inst), 1))
+    for k in range(int(inst.max()) + 1 if len(inst) else 0):
+        hue = (k * 0.618034) % 1.0  # Goldener Schnitt: benachbarte Ids weit auseinander
+        rgb[inst == k] = hsv_to_rgb(hue, 0.75 if k % 2 else 0.55, 0.95 if k % 2 else 0.8)
+    return rgb
 
 
 # ---------------------------------------------------------------- Daten / Modell
@@ -165,8 +192,10 @@ def load_model(path: str) -> AAGNetLite:
     return _models[path]
 
 
-def find_truth(step_path: str, n_faces: int) -> NDArray[np.int64] | None:
-    """Ground-Truth-Labels zu einer STEP-Datei suchen.
+def find_truth(
+    step_path: str, n_faces: int
+) -> tuple[NDArray[np.int64] | None, NDArray[np.int64] | None]:
+    """Ground-Truth-Labels (Klasse und Instanz) zu einer STEP-Datei suchen.
 
     Gesucht wird eine gleichnamige .npz neben der STEP-Datei (z. B. vom Demoteil)
     und in data/graphs/ (Teile aus build_dataset.py).
@@ -180,8 +209,10 @@ def find_truth(step_path: str, n_faces: int) -> NDArray[np.int64] | None:
 
     Returns
     -------
-    ndarray of int64 or None
+    y : ndarray of int64 or None
         Klassenindex je Fläche, oder ``None``, wenn nichts Passendes gefunden wurde.
+    inst : ndarray of int64 or None
+        Instanz je Fläche (-1 = stock), falls in der .npz vorhanden.
     """
     stem = os.path.splitext(os.path.basename(step_path))[0]
     for c in (
@@ -189,10 +220,10 @@ def find_truth(step_path: str, n_faces: int) -> NDArray[np.int64] | None:
         os.path.join(ROOT, "data", "graphs", stem + ".npz"),
     ):
         if os.path.exists(c):
-            y = np.load(c)["y"]
-            if len(y) == n_faces:
-                return y
-    return None
+            d = np.load(c)
+            if len(d["y"]) == n_faces:
+                return d["y"], (d["inst"] if "inst" in d else None)
+    return None, None
 
 
 def sample_files() -> list[str]:
@@ -201,11 +232,14 @@ def sample_files() -> list[str]:
     Returns
     -------
     list of str
-        Absolute Pfade aus examples/ und data/step/, jeweils sortiert.
+        Absolute Pfade aus examples/, data/cases/ (Problemfälle aus
+        ``find_cases.py``) und data/step/, jeweils sortiert.
     """
-    return sorted(glob.glob(os.path.join(ROOT, "examples", "*.step"))) + sorted(
-        glob.glob(os.path.join(ROOT, "data", "step", "*.step"))
-    )
+    return [
+        f
+        for d in ("examples", os.path.join("data", "cases"), os.path.join("data", "step"))
+        for f in sorted(glob.glob(os.path.join(ROOT, d, "*.step")))
+    ]
 
 
 # ---------------------------------------------------------------- GUI
@@ -256,6 +290,9 @@ class App:
         self.view: list[float] = list(DEFAULT_VIEW)
         self.g: AAG | None = None
         self.truth: NDArray[np.int64] | None = None
+        self.truth_inst: NDArray[np.int64] | None = None
+        self.inst: NDArray[np.int64] | None = None  # vorhergesagte Instanz je Fläche
+        self.inst_cls: NDArray[np.int64] | None = None
         self.sel: int | None = None
         self.drag: tuple[int, int, bool] | None = None  # (x, y, schon gezogen?)
         self.redraw_pending = False
@@ -277,7 +314,7 @@ class App:
             bar,
             textvariable=self.file_var,
             state="readonly",
-            width=30,
+            width=34,
             values=[os.path.relpath(f, ROOT) for f in self.files],
         )
         cb.pack(side="left")
@@ -291,9 +328,11 @@ class App:
             os.path.basename(p): p
             for p in sorted(glob.glob(os.path.join(ROOT, "runs", "*.pt")))
         }
-        self.model_var = tk.StringVar(
-            value="full.pt" if "full.pt" in self.models else next(iter(self.models), "")
+        default_model = next(
+            (m for m in ("instance.pt", "full.pt") if m in self.models),
+            next(iter(self.models), ""),
         )
+        self.model_var = tk.StringVar(value=default_model)
         mb = ttk.Combobox(
             bar,
             textvariable=self.model_var,
@@ -303,6 +342,17 @@ class App:
         )
         mb.pack(side="left")
         mb.bind("<<ComboboxSelected>>", lambda e: self.run_model())
+
+        ttk.Label(bar, text="   Farbe:").pack(side="left")
+        self.color_mode = tk.StringVar(value="class")
+        for value, text in (("class", "Klasse"), ("instance", "Instanz")):
+            ttk.Radiobutton(
+                bar,
+                text=text,
+                value=value,
+                variable=self.color_mode,
+                command=self.on_color_mode,
+            ).pack(side="left")
 
         self.gt_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
@@ -422,10 +472,10 @@ class App:
         pts = self.tris.reshape(-1, 3)
         self.center = (pts.min(0) + pts.max(0)) / 2
         self.radius = np.linalg.norm(pts - self.center, axis=1).max()
-        self.truth = find_truth(path, len(g["faces"]))
+        self.truth, self.truth_inst = find_truth(path, len(g["faces"]))
         self.sel = None
         self.fid = None  # altes Bild/alte Vorhersage gehören zum vorherigen Teil -> erst nach run_model zeichnen
-        self.pred = self.prob = None
+        self.pred = self.prob = self.inst = self.inst_cls = None
         try:
             rel = os.path.relpath(path, ROOT)
         except ValueError:  # Windows: Datei auf anderem Laufwerk als das Projekt
@@ -441,16 +491,22 @@ class App:
         name = self.model_var.get()
         t0 = time.time()
         b = collate([self.g])
+        model = load_model(self.models[name])
         with torch.no_grad():
-            self.prob = (
-                load_model(self.models[name])(
-                    b["x"], b["edge_index"], b["edge_attr"], b["batch"]
-                )
-                .softmax(-1)
-                .numpy()
+            logits, feat = model(
+                b["x"], b["edge_index"], b["edge_attr"], b["batch"], return_features=True
             )
+            self.prob = logits.softmax(-1).numpy()
+            self.pred = self.prob.argmax(-1)
+            self.inst = self.inst_cls = None
+            if model.instance_head and "pair_index" in b:
+                pair_prob = torch.sigmoid(
+                    model.pair_logits(feat, b["pair_index"], b["pair_attr"])
+                ).numpy()
+                self.inst, self.inst_cls = group_instances(
+                    self.pred, b["pair_index"].numpy(), pair_prob
+                )
         t_inf = time.time() - t0
-        self.pred = self.prob.argmax(-1)
         for i, v in enumerate(self.count_vars):
             v.set(str(int((self.pred == i).sum())))
         n, e = len(self.pred), self.g["edge_index"].shape[1] // 2
@@ -473,10 +529,66 @@ class App:
                 )
         else:
             msg += "  ·  keine Ground Truth vorhanden"
-        self.panels["pred"][2].set(title)
+        if self.inst is not None:
+            msg += f"  ·  {len(self.inst_cls)} Instanzen"
+            if self.truth_inst is not None:
+                ok_inst, n_true = self.instance_matches()
+                msg += f" (GT {n_true}, davon {ok_inst} exakt getroffen)"
+        elif self.color_mode.get() == "instance":
+            msg += "  ·  Modell ohne Instanz-Kopf"
+        self.pred_title = title
+        self.update_titles()
         self.status.set(msg)
         self.update_info()
         self.redraw(full=True)
+
+    def instance_matches(self) -> tuple[int, int]:
+        """Wie viele GT-Instanzen exakt (Flächenmenge und Klasse) vorhergesagt sind.
+
+        Returns
+        -------
+        n_ok : int
+            Exakt getroffene Instanzen.
+        n_true : int
+            Anzahl GT-Instanzen.
+        """
+        assert self.inst is not None and self.truth_inst is not None and self.truth is not None
+        pred_sets = {
+            frozenset(np.where(self.inst == k)[0].tolist()): int(c)
+            for k, c in enumerate(self.inst_cls)
+        }
+        n_true = int(self.truth_inst.max()) + 1
+        n_ok = 0
+        for k in range(n_true):
+            faces = frozenset(np.where(self.truth_inst == k)[0].tolist())
+            if faces and pred_sets.get(faces) == int(self.truth[min(faces)]):
+                n_ok += 1
+        return n_ok, n_true
+
+    def instance_mode(self) -> bool:
+        """True, wenn nach Instanzen eingefärbt wird und Instanzen vorhergesagt wurden."""
+        return self.color_mode.get() == "instance" and self.inst is not None
+
+    def update_titles(self) -> None:
+        """Titel der Vorhersage- und GT-Ansicht je nach Farbmodus setzen."""
+        if self.instance_mode():
+            assert self.inst_cls is not None
+            title = f"Instanzen Vorhersage ({len(self.inst_cls)})"
+            if self.truth_inst is not None:
+                ok_inst, n_true = self.instance_matches()
+                title += f"  –  {ok_inst}/{n_true} exakt"
+            self.panels["pred"][2].set(title)
+            self.panels["gt"][2].set("Instanzen Ground Truth")
+        else:
+            self.panels["pred"][2].set(getattr(self, "pred_title", "Vorhersage GNN"))
+            self.panels["gt"][2].set("Ground Truth")
+
+    def on_color_mode(self) -> None:
+        """Farbmodus umgeschaltet: Titel, Details und Bilder aktualisieren."""
+        self.update_titles()
+        self.update_info()
+        self.redraw()
+
 
     # ---- Darstellung
 
@@ -507,11 +619,24 @@ class App:
                 self.tris, self.tri_face, self.view, self.center, self.radius
             )
         n = len(self.g["faces"])
+        sel_face = np.zeros(n, dtype=bool)
+        if self.sel is not None:
+            sel_face[self.sel] = True
         colors = {"input": np.tile(INPUT_RGB, (n, 1)), "pred": PALETTE[self.pred]}
+        highlight = {"input": sel_face, "pred": sel_face, "gt": sel_face}
         if self.truth is not None:
             colors["gt"] = PALETTE[self.truth]
+        if self.instance_mode():
+            assert self.inst is not None
+            colors["pred"] = instance_colors(self.inst)
+            if self.sel is not None and self.inst[self.sel] >= 0:
+                highlight["pred"] = self.inst == self.inst[self.sel]
+            if self.truth_inst is not None:
+                colors["gt"] = instance_colors(self.truth_inst)
+                if self.sel is not None and self.truth_inst[self.sel] >= 0:
+                    highlight["gt"] = self.truth_inst == self.truth_inst[self.sel]
         for k, rgb in colors.items():
-            ph = ImageTk.PhotoImage(compose(self.fid, self.shade, rgb, self.sel))
+            ph = ImageTk.PhotoImage(compose(self.fid, self.shade, rgb, highlight[k]))
             lbl = self.panels[k][1]
             lbl.configure(image=ph)
             lbl.image = ph  # type: ignore[attr-defined]  # Referenz halten
@@ -601,6 +726,31 @@ class App:
         if self.truth is not None:
             ok = "✓" if self.truth[i] == self.pred[i] else "✗"
             lines.append(f"Ground Truth: {CLASSES[self.truth[i]]}  {ok}")
+        if self.inst is not None and self.inst_cls is not None:
+            k = int(self.inst[i])
+            if k < 0:
+                lines.append("Instanz (Vorhersage): keine (stock)")
+            else:
+                faces = set(np.where(self.inst == k)[0].tolist())
+                lines.append(
+                    f"Instanz (Vorhersage): {len(faces)} Flächen, {CLASSES[self.inst_cls[k]]}"
+                )
+            if self.truth_inst is not None and self.truth is not None:
+                t = int(self.truth_inst[i])
+                if t < 0:
+                    lines.append("Instanz (GT): keine (stock)")
+                else:
+                    t_faces = set(np.where(self.truth_inst == t)[0].tolist())
+                    if k >= 0 and faces == t_faces:
+                        same_cls = self.inst_cls[k] == self.truth[i]
+                        verdict = "✓ exakt" if same_cls else "✓ Flächen, ✗ Klasse"
+                    elif k >= 0 and faces > t_faces:
+                        verdict = "✗ mit anderer Instanz verschmolzen"
+                    elif k >= 0 and faces < t_faces:
+                        verdict = "✗ zerteilt"
+                    else:
+                        verdict = "✗ abweichend"
+                    lines.append(f"Instanz (GT): {len(t_faces)} Flächen  {verdict}")
         self.info_var.set("\n".join(lines))
         w = 200
         for k, (name, col, p) in enumerate(zip(CLASSES, COLORS, self.prob[i])):
