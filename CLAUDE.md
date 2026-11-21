@@ -30,7 +30,7 @@ Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, t
 - `train.py` – Split nach Bauteil 80/10/10 (Seed 0), gewichtete CE (√ inverse Häufigkeit), AdamW + OneCycle. Metriken: Face-Accuracy, mIoU, Anteil fehlerfreier Teile. Flags `--no_graph`, `--drop_convexity` für Ablationen. Mit Instanz-Labels zusätzlich BCE auf Paaren von Feature-Flächen (`--lambda_inst`, pos_weight = neg/pos), abschaltbar mit `--no_instance`; Metriken Instanz-P/R/F1 (exakte Flächenmenge + Klasse), Recall getrennter Instanzen, Paar-F1. Gradient Clipping 1.0 (behebt den Loss-Einbruch).
 - `predict.py` – STEP laden, Vorhersage (`predict_instances()` mit Instanzen), Rendering mit eigenem kleinem Z-Buffer-Rasterizer (matplotlibs 3D-Tiefensortierung erzeugte Artefakte).
 - `demo.py` – handgebaute Platte (600×400×19) mit allen Klassen plus Konturbearbeitung, Vergleich Vorhersage vs. Ground Truth → `demo_prediction.png`.
-- `runs/` – trainierte Modelle (`full.pt`, `no_graph.pt`, `no_convexity.pt`) plus Logs und Testmetriken. `data/` ist nicht enthalten, mit `build_dataset.py` neu erzeugen (~2 min).
+- `runs/` – trainierte Modelle (`full.pt`, `no_graph.pt`, `no_convexity.pt`: nur Semantik; `instance.pt`: mit Instanz-Kopf inkl. Koplanarität) plus Logs und Testmetriken. `data/` ist nicht enthalten, mit `build_dataset.py` neu erzeugen (~2 min).
 
 ## Ergebnisse (Platten-Generator, 8 Klassen; 4000 Teile, 400 im Test)
 
@@ -43,7 +43,7 @@ Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, t
 Schwächste Klasse: through_hole (IoU 93.4 %), vermutlich Verwechslung mit runden Cutouts und Kreisausklinkungen der Kontur (stock). Training mit lr 2e-3 hatte in Epoche 8 einen kurzen Einbruch (Accuracy 36 %), hat sich erholt; ggf. lr senken oder Gradient Clipping. Demoplatte: 52/52 Flächen korrekt.
 Alter Generator (nur Quader, 6 Klassen) zum Vergleich: 99.8 / 99.2 / 97.5 %.
 
-Instanzsegmentierung (Testsplit, Modell noch nicht in `runs/`): Instanz-F1 91.0 % (P 92.4, R 89.7), Recall getrennter Instanzen 65.1 %, Paar-F1 97.4 %; Semantik dabei 98.7 % / mIoU 96.7 % (ohne Instanz-Kopf, mit Clipping: 98.9 % / 97.2 %). Mit wahren Klassen gruppiert nur F1 93.3 % → Fehler kommen vom Gruppieren. Getrennte Instanzen am schwierigsten bei step (10/21 verpasst) und through_slot (14/47). Geplant: Koplanaritäts-Paarmerkmale (|n_i·n_j|, Abstand Schwerpunkt zur Ebene der anderen Fläche).
+Instanzsegmentierung (`runs/instance.pt`, Testsplit): Instanz-F1 92.5 % (P 93.8, R 91.1), Recall getrennter Instanzen 73.3 %, Paar-F1 97.5 %; Semantik dabei 98.7 % / mIoU 96.9 %. Ohne Koplanaritäts-Paarmerkmale: F1 91.0 %, getrennte 65.1 %. Rein semantisch mit Clipping: 98.9 % / mIoU 97.2 %. Verbleibende Fehler fast nur verschmolzene gleichklassige Instanzen, die sich berühren/überschneiden (Fasen an Ecken, überlappende Cutouts/Taschen, sich kreuzende Nuten) – teils eher Definitionsfrage der Labels (offen: getrennt lassen oder zusammenfassen).
 
 Werte sind optimistisch, weil Train und Test aus demselben einfachen Generator stammen.
 

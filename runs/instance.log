@@ -1,0 +1,52 @@
+instance head on, pos_weight 2.90
+train/val/test = 3200/400/400 parts, params = 412,409
+ep  0 loss 2.2144 val acc 0.8182 mIoU 0.6508 parts 100% 0.072 inst F1 0.248 split R 0.058 pair F1 0.804 (10s)
+ep  1 loss 0.9807 val acc 0.9060 mIoU 0.8185 parts 100% 0.265 inst F1 0.511 split R 0.324 pair F1 0.863 (10s)
+ep  2 loss 0.5310 val acc 0.9513 mIoU 0.9055 parts 100% 0.485 inst F1 0.638 split R 0.341 pair F1 0.894 (10s)
+ep  3 loss 0.4271 val acc 0.9536 mIoU 0.9086 parts 100% 0.527 inst F1 0.715 split R 0.382 pair F1 0.904 (10s)
+ep  4 loss 0.3324 val acc 0.9594 mIoU 0.9208 parts 100% 0.613 inst F1 0.724 split R 0.387 pair F1 0.910 (10s)
+ep  5 loss 0.2871 val acc 0.9540 mIoU 0.8974 parts 100% 0.550 inst F1 0.757 split R 0.370 pair F1 0.932 (10s)
+ep  6 loss 0.2574 val acc 0.9506 mIoU 0.9204 parts 100% 0.598 inst F1 0.796 split R 0.451 pair F1 0.939 (11s)
+ep  7 loss 0.2301 val acc 0.9746 mIoU 0.9371 parts 100% 0.698 inst F1 0.800 split R 0.474 pair F1 0.946 (10s)
+ep  8 loss 0.1984 val acc 0.9824 mIoU 0.9523 parts 100% 0.790 inst F1 0.849 split R 0.491 pair F1 0.960 (10s)
+ep  9 loss 0.1715 val acc 0.9742 mIoU 0.9363 parts 100% 0.665 inst F1 0.816 split R 0.480 pair F1 0.962 (10s)
+ep 10 loss 0.1515 val acc 0.9818 mIoU 0.9497 parts 100% 0.730 inst F1 0.854 split R 0.555 pair F1 0.967 (10s)
+ep 11 loss 0.1299 val acc 0.9859 mIoU 0.9597 parts 100% 0.812 inst F1 0.882 split R 0.613 pair F1 0.972 (10s)
+ep 12 loss 0.1245 val acc 0.9886 mIoU 0.9689 parts 100% 0.838 inst F1 0.907 split R 0.659 pair F1 0.974 (10s)
+ep 13 loss 0.1200 val acc 0.9846 mIoU 0.9608 parts 100% 0.797 inst F1 0.851 split R 0.561 pair F1 0.965 (10s)
+ep 14 loss 0.1007 val acc 0.9887 mIoU 0.9695 parts 100% 0.858 inst F1 0.920 split R 0.705 pair F1 0.962 (10s)
+ep 15 loss 0.0887 val acc 0.9862 mIoU 0.9629 parts 100% 0.807 inst F1 0.877 split R 0.607 pair F1 0.970 (10s)
+ep 16 loss 0.0904 val acc 0.9873 mIoU 0.9678 parts 100% 0.840 inst F1 0.872 split R 0.572 pair F1 0.963 (10s)
+ep 17 loss 0.0788 val acc 0.9879 mIoU 0.9695 parts 100% 0.840 inst F1 0.917 split R 0.699 pair F1 0.976 (10s)
+ep 18 loss 0.0689 val acc 0.9867 mIoU 0.9646 parts 100% 0.818 inst F1 0.898 split R 0.647 pair F1 0.977 (10s)
+ep 19 loss 0.0628 val acc 0.9887 mIoU 0.9713 parts 100% 0.848 inst F1 0.907 split R 0.653 pair F1 0.977 (10s)
+ep 20 loss 0.0536 val acc 0.9903 mIoU 0.9762 parts 100% 0.865 inst F1 0.918 split R 0.671 pair F1 0.979 (10s)
+ep 21 loss 0.0444 val acc 0.9904 mIoU 0.9755 parts 100% 0.870 inst F1 0.928 split R 0.676 pair F1 0.979 (10s)
+ep 22 loss 0.0411 val acc 0.9901 mIoU 0.9754 parts 100% 0.858 inst F1 0.921 split R 0.688 pair F1 0.981 (10s)
+ep 23 loss 0.0354 val acc 0.9912 mIoU 0.9779 parts 100% 0.875 inst F1 0.929 split R 0.711 pair F1 0.981 (10s)
+ep 24 loss 0.0317 val acc 0.9908 mIoU 0.9759 parts 100% 0.860 inst F1 0.934 split R 0.723 pair F1 0.981 (11s)
+ep 25 loss 0.0295 val acc 0.9908 mIoU 0.9758 parts 100% 0.863 inst F1 0.930 split R 0.717 pair F1 0.981 (10s)
+ep 26 loss 0.0272 val acc 0.9914 mIoU 0.9793 parts 100% 0.875 inst F1 0.939 split R 0.723 pair F1 0.980 (10s)
+ep 27 loss 0.0257 val acc 0.9913 mIoU 0.9786 parts 100% 0.873 inst F1 0.938 split R 0.723 pair F1 0.981 (10s)
+ep 28 loss 0.0250 val acc 0.9913 mIoU 0.9785 parts 100% 0.873 inst F1 0.937 split R 0.723 pair F1 0.981 (10s)
+ep 29 loss 0.0247 val acc 0.9916 mIoU 0.9793 parts 100% 0.875 inst F1 0.938 split R 0.723 pair F1 0.981 (10s)
+TEST {
+ "face_acc": 0.9872775522947237,
+ "miou": 0.9685385905916457,
+ "part_acc": 0.8575,
+ "iou": {
+  "stock": 0.986,
+  "through_hole": 0.9452,
+  "blind_hole": 0.9613,
+  "pocket": 0.978,
+  "through_slot": 0.9751,
+  "step": 0.9707,
+  "cutout": 0.9525,
+  "chamfer": 0.9795
+ },
+ "inst_precision": 0.9382967873533912,
+ "inst_recall": 0.9113422486379396,
+ "inst_f1": 0.9246231155778895,
+ "split_recall": 0.7325581395348837,
+ "pair_f1": 0.9746348041051764
+}
