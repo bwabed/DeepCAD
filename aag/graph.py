@@ -99,6 +99,12 @@ class AAG(TypedDict, total=False):
         used, by the instance head.
     y : ndarray of int64, shape (n_faces,)
         Class index per face (only in the dataset).
+    axis : ndarray of float32, shape (n_faces, 7)
+        Orientation of the underlying surface, used only by the instance
+        head: ``[kind, dx, dy, dz, ax, ay, az]`` with kind 1 = plane (d =
+        normal, a = centroid), 2 = cylinder/cone (d = axis direction, a = a
+        point on the axis), 0 = other (rest zero). ``a`` is divided by
+        sqrt(total area) like ``pos``; the sign of ``d`` is arbitrary.
     inst : ndarray of int64, shape (n_faces,)
         Instance (machining operation) per face, -1 for stock (only in the dataset).
     faces : list of TopoDS_Face
@@ -109,6 +115,7 @@ class AAG(TypedDict, total=False):
     edge_index: NDArray[np.int64]
     edge_attr: NDArray[np.float32]
     pos: NDArray[np.float32]
+    axis: NDArray[np.float32]
     y: NDArray[np.int64]
     inst: NDArray[np.int64]
     faces: list[TopoDS_Face]
@@ -304,6 +311,24 @@ def _centroid(face: TopoDS_Face) -> tuple[float, float, float]:
     return c.X(), c.Y(), c.Z()
 
 
+def _surface_axis(
+    face: TopoDS_Face, centroid: tuple[float, float, float]
+) -> list[float]:
+    """Orientation ``[kind, d, a]`` of a face's surface, see :class:`AAG` ``axis``."""
+    surface = BRepAdaptor_Surface(face)
+    surf_type = surface.GetType()
+    if surf_type == GeomAbs_Plane:
+        d = surface.Plane().Axis().Direction()
+        return [1.0, d.X(), d.Y(), d.Z(), *centroid]
+    if surf_type in (GeomAbs_Cylinder, GeomAbs_Cone):
+        ax = (
+            surface.Cylinder() if surf_type == GeomAbs_Cylinder else surface.Cone()
+        ).Axis()
+        d, p = ax.Direction(), ax.Location()
+        return [2.0, d.X(), d.Y(), d.Z(), p.X(), p.Y(), p.Z()]
+    return [0.0] * 7
+
+
 def _edge_features(
     edge: TopoDS_Edge, f1: TopoDS_Face, f2: TopoDS_Face, total_area: float
 ) -> list[float]:
@@ -351,7 +376,7 @@ def build_aag(shape: TopoDS_Shape) -> AAG:
     Returns
     -------
     AAG
-        Dict with ``x``, ``edge_index``, ``edge_attr``, ``pos`` and ``faces``; node
+        Dict with ``x``, ``edge_index``, ``edge_attr``, ``pos``, ``axis`` and ``faces``; node
         ``i`` is ``faces[i]``. Every edge is stored in both directions. Face
         order matches :func:`aag.generate.faces_of`.
     """
@@ -367,6 +392,10 @@ def build_aag(shape: TopoDS_Shape) -> AAG:
 
     x = [_node_features(face, total_area) for face in faces]
     pos = [_centroid(face) for face in faces]
+    axis = np.asarray(
+        [_surface_axis(face, c) for face, c in zip(faces, pos)], dtype=np.float32
+    ).reshape(-1, 7)
+    axis[:, 4:] /= math.sqrt(total_area)
 
     # For every edge: the list of faces that contain it (its "ancestors").
     edge_to_faces = AncestorMap()
@@ -397,5 +426,6 @@ def build_aag(shape: TopoDS_Shape) -> AAG:
         edge_index=np.asarray([src, dst], dtype=np.int64).reshape(2, -1),
         edge_attr=np.asarray(attr, dtype=np.float32).reshape(-1, EDGE_DIM),
         pos=np.asarray(pos, dtype=np.float32) / math.sqrt(total_area),
+        axis=axis,
         faces=faces,
     )

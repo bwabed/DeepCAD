@@ -4,7 +4,7 @@
 
 Output layout::
 
-    <out>/graphs/part_00042.npz   x, edge_index, edge_attr, pos (see aag/graph.py), y (class), inst (instance)
+    <out>/graphs/part_00042.npz   x, edge_index, edge_attr, pos, axis (see aag/graph.py), y (class), inst (instance)
     <out>/step/part_00050.step    every k-th part also as STEP (for viewing / predict.py)
 
 Part ``i`` is generated with seed ``i``, so the dataset is reproducible.
@@ -53,6 +53,7 @@ def _work(job: tuple[int, str, bool]) -> int | None:
             edge_index=g["edge_index"],
             edge_attr=g["edge_attr"],
             pos=g["pos"],
+            axis=g["axis"],
             y=np.asarray(labels, dtype=np.int64),
             inst=np.asarray(instances, dtype=np.int64),
         )

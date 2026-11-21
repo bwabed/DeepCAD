@@ -259,7 +259,7 @@ def main() -> None:
         (counts.sum() / (len(CLASSES) * counts)) ** 0.5, dtype=torch.float32
     )
 
-    use_inst = not args.no_instance and all("inst" in g and "pos" in g for g in train)
+    use_inst = not args.no_instance and all("inst" in g and "pos" in g and "axis" in g for g in train)
     pos_weight = None
     if use_inst:
         # "Same instance" pairs are rare -> weight them up (neg/pos ratio, capped).

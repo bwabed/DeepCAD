@@ -30,7 +30,10 @@ Instance segmentation (like AAGNet): for every pair of faces of the same part
 the model predicts whether both belong to the same machining operation.
 Because the node attributes are position-invariant, two identical holes have
 (almost) identical embeddings; the pair MLP therefore also gets invariant pair
-attributes (:data:`PAIR_DIM`): centroid distance and hop distance in the AAG.
+attributes (:data:`PAIR_DIM`): centroid distance, hop distance in the AAG,
+and whether the two surfaces are parallel and coplanar (planes) or coaxial
+(cylinders/cones) - pieces of one groove that a cutout cut in two lie in the
+same planes.
 Instances are then formed with :func:`group_instances`.
 """
 
@@ -50,8 +53,10 @@ if (
     from aag.graph import AAG
 
 
-#: Pair attributes: centroid distance, log of it, hop distance / MAX_HOP, adjacent flag.
-PAIR_DIM = 4
+#: Pair attributes: centroid distance, log of it, hop distance / MAX_HOP, adjacent
+#: flag, |d_i . d_j| (parallel surfaces), log of the plane/axis offset, and a flag
+#: whether that offset is defined (both planes or both cylinders/cones).
+PAIR_DIM = 7
 #: Hop distances are capped at this value.
 MAX_HOP = 8
 
@@ -267,14 +272,17 @@ def pair_attributes(g: AAG) -> tuple[np.ndarray, np.ndarray]:
     Parameters
     ----------
     g : AAG
-        Graph with ``edge_index`` and ``pos``.
+        Graph with ``edge_index``, ``pos`` and ``axis``.
 
     Returns
     -------
     pair_index : ndarray of int64, shape (2, n_pairs)
     pair_attr : ndarray of float32, shape (n_pairs, PAIR_DIM)
         Centroid distance (in units of sqrt(total area)), its log, hop
-        distance in the AAG / MAX_HOP (capped at 1) and "adjacent" flag.
+        distance in the AAG / MAX_HOP (capped at 1), "adjacent" flag,
+        |d_i . d_j|, log(offset + 1e-3) and "offset defined" flag. The
+        offset is the symmetrised distance of each face's anchor from the
+        other face's plane (two planes) or axis (two cylinders/cones).
     """
     if "_pairs" in g:
         return g["_pairs"]  # type: ignore[typeddict-item]
@@ -291,8 +299,30 @@ def pair_attributes(g: AAG) -> tuple[np.ndarray, np.ndarray]:
         reach |= new
     i, j = np.triu_indices(n, k=1)
     dist = np.linalg.norm(g["pos"][i] - g["pos"][j], axis=1)
+    kind, d, a = g["axis"][:, 0], g["axis"][:, 1:4], g["axis"][:, 4:]
+    parallel = np.abs((d[i] * d[j]).sum(1))
+    delta = a[j] - a[i]
+    along_i, along_j = (delta * d[i]).sum(1), (delta * d[j]).sum(1)
+    norm2 = (delta**2).sum(1)
+    plane_off = 0.5 * (np.abs(along_i) + np.abs(along_j))
+    axis_off = 0.5 * (
+        np.sqrt(np.maximum(norm2 - along_i**2, 0))
+        + np.sqrt(np.maximum(norm2 - along_j**2, 0))
+    )
+    defined = (kind[i] == kind[j]) & (kind[i] > 0)
+    offset = np.where(kind[i] == 1, plane_off, axis_off)
+    log_off = np.where(defined, np.log(offset + 1e-3), 0.0)
     attr = np.stack(
-        [dist, np.log(dist + 1e-3), hop[i, j] / MAX_HOP, adj[i, j]], 1
+        [
+            dist,
+            np.log(dist + 1e-3),
+            hop[i, j] / MAX_HOP,
+            adj[i, j],
+            parallel,
+            log_off,
+            defined.astype(np.float32),
+        ],
+        1,
     ).astype(np.float32)
     g["_pairs"] = (np.stack([i, j]).astype(np.int64), attr)  # type: ignore[typeddict-unknown-key]
     return g["_pairs"]  # type: ignore[typeddict-item]
@@ -367,7 +397,7 @@ def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
     -------
     dict of str to Tensor
         ``x``, ``edge_index``, ``edge_attr``, ``batch`` (graph index per node)
-        and ``y`` if the graphs had labels. If all graphs have ``pos``, also
+        and ``y`` if the graphs had labels. If all graphs have ``pos`` and ``axis``, also
         ``pair_index``/``pair_attr`` (all face pairs within each graph, see
         :func:`pair_attributes`); with instance labels ``inst`` additionally
         ``pair_same`` (1 = same instance) and ``pair_mask`` (both faces belong
@@ -392,7 +422,7 @@ def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
     )
     if ys:
         out["y"] = torch.cat(ys)
-    if all("pos" in g for g in graphs):
+    if all("pos" in g and "axis" in g for g in graphs):
         pidx, pattr, same, mask = [], [], [], []
         offset = 0
         for g in graphs:
