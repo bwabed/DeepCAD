@@ -361,7 +361,11 @@ class App:
             side="left", anchor="n"
         )
         self.bars = tk.Canvas(
-            det, width=330, height=6 * 20, highlightthickness=0, bg=root.cget("bg")
+            det,
+            width=330,
+            height=len(CLASSES) * 20,
+            highlightthickness=0,
+            bg=root.cget("bg"),
         )
         self.bars.pack(side="left", anchor="n", padx=(8, 0))
 
