@@ -37,7 +37,9 @@ PALETTE = np.array([to_rgb(c) for c in COLORS])
 INPUT_RGB = np.array(to_rgb("#b4b9c3"))
 SELECT_RGB = np.array([1.0, 0.85, 0.1])
 STOCK_RGB = np.array(to_rgb(COLORS[0]))
-SIZE = 440  # Kantenlänge einer Ansicht in Pixeln
+SIZE = 440  # Start-Kantenlänge einer Ansicht in Pixeln; wächst mit dem Fenster
+MIN_SIZE = 220  # kleinste Ansicht
+PREVIEW_ABOVE = 520  # grössere Ansichten werden beim Drehen in halber Auflösung gerastert
 DEFAULT_VIEW: View = (-55.0, 32.0)  # (Azimut, Elevation) in Grad
 
 
@@ -363,8 +365,13 @@ class App:
         )
 
         # Ansichten
-        self.pframe = ttk.Frame(root, padding=8)
-        self.pframe.pack()
+        self.size = SIZE  # aktuelle Kantenlänge einer Ansicht, siehe apply_size()
+        self.resize_job: str | None = None
+        self.pframe = ttk.Frame(root, padding=8)  # wird am Ende von __init__ gepackt
+        self.pframe.pack_propagate(False)  # Grösse kommt vom Fenster, nicht von den Bildern
+        self.pframe.bind("<Configure>", self.on_resize)
+        self.inner = ttk.Frame(self.pframe)  # hält die Ansichten zentriert
+        self.inner.pack(expand=True)
         blank = ImageTk.PhotoImage(Image.new("RGB", (SIZE, SIZE), "white"))
         self.panels: dict[str, tuple[ttk.Frame, tk.Label, tk.StringVar]] = (
             {}
@@ -374,7 +381,7 @@ class App:
             ("pred", "Vorhersage GNN"),
             ("gt", "Ground Truth"),
         ):
-            f = ttk.Frame(self.pframe)
+            f = ttk.Frame(self.inner)
             title_var = tk.StringVar(value=title)
             ttk.Label(f, textvariable=title_var, font=("", 14, "bold")).pack(
                 pady=(0, 4)
@@ -389,7 +396,7 @@ class App:
 
         # Legende + Details
         bottom = ttk.Frame(root, padding=(8, 0, 8, 8))
-        bottom.pack(fill="x")
+        self.bottom = bottom
         leg = ttk.LabelFrame(
             bottom, text="Klassen (Anzahl Flächen in der Vorhersage)", padding=6
         )
@@ -422,7 +429,26 @@ class App:
         self.status = tk.StringVar(value="Bereit.")
         ttk.Label(
             root, textvariable=self.status, anchor="w", padding=(8, 3), relief="sunken"
-        ).pack(fill="x")
+        ).pack(side="bottom", fill="x")
+        # Reihenfolge der pack-Aufrufe = Priorität: Statuszeile und Detailbereich
+        # behalten ihre Höhe, die Ansichten bekommen den Rest des Fensters.
+        bottom.pack(side="bottom", fill="x")
+        self.pframe.pack(side="top", fill="both", expand=True)
+
+        # Startgrösse: drei Ansichten à SIZE plus Werkzeugleiste und Detailbereich.
+        root.update_idletasks()
+        title_h = self.title_h = self.panels["input"][0].winfo_reqheight() - SIZE
+        width = 3 * (SIZE + 14) + 16
+        height = (
+            bar.winfo_reqheight()
+            + SIZE
+            + title_h
+            + 16
+            + bottom.winfo_reqheight()
+            + 30  # Statuszeile
+        )
+        root.geometry(f"{max(width, bar.winfo_reqwidth())}x{height}")
+        root.minsize(2 * (MIN_SIZE + 14) + 16, height - SIZE + MIN_SIZE)
 
         self.layout_panels()
         start = (
@@ -601,22 +627,61 @@ class App:
             keys.append("gt")
         for k in keys:
             self.panels[k][0].pack(side="left", padx=6)
+        self.n_panels = len(keys)
+        self.apply_size()
         if self.fid is not None:
             self.redraw()
 
-    def redraw(self, full: bool = False) -> None:
+    def on_resize(self, _ev: tk.Event) -> None:
+        """Fenstergrösse geändert: Ansichten kurz danach neu skalieren.
+
+        Tk schickt beim Ziehen am Fensterrand viele Ereignisse; neu gerastert
+        wird erst, wenn 120 ms lang keins mehr kam.
+        """
+        if self.resize_job is not None:
+            self.root.after_cancel(self.resize_job)
+        self.resize_job = self.root.after(120, self.apply_size)
+
+    def apply_size(self) -> None:
+        """Kantenlänge der Ansichten aus dem verfügbaren Platz berechnen und neu zeichnen."""
+        self.resize_job = None
+        w, h = self.pframe.winfo_width(), self.pframe.winfo_height()
+        if w <= 1 or h <= 1:  # noch nicht angezeigt
+            return
+        n = getattr(self, "n_panels", 2)
+        title_h = getattr(self, "title_h", 34)  # Titelzeile über jedem Bild
+        size = int(min((w - 16) / n - 14, h - 16 - title_h - 4))
+        size = max(MIN_SIZE, size)
+        if size == self.size:
+            return
+        self.size = size
+        if self.g is None or self.pred is None:
+            blank = ImageTk.PhotoImage(Image.new("RGB", (size, size), "white"))
+            for _, lbl, _ in self.panels.values():
+                lbl.configure(image=blank)
+                lbl.image = blank  # type: ignore[attr-defined]
+            return
+        self.redraw(full=True)
+
+    def redraw(self, full: bool = False, preview: bool = False) -> None:
         """Ansichten neu zeichnen.
 
         Parameters
         ----------
         full : bool, default False
-            True rastert neu (nötig nach Drehen), sonst wird nur neu eingefärbt.
+            True rastert neu (nötig nach Drehen oder Grössenänderung), sonst
+            wird nur neu eingefärbt.
+        preview : bool, default False
+            Beim Drehen: grosse Ansichten in halber Auflösung rastern und
+            hochskalieren, damit das Drehen flüssig bleibt.
         """
         if self.g is None or self.pred is None:
             return
-        if full or self.fid is None or self.shade is None:
+        res = self.size // 2 if preview and self.size > PREVIEW_ABOVE else self.size
+        stale = self.fid is None or self.shade is None or self.fid.shape[0] != res
+        if full or stale:
             self.fid, self.shade = raster_ids(
-                self.tris, self.tri_face, self.view, self.center, self.radius
+                self.tris, self.tri_face, self.view, self.center, self.radius, size=res
             )
         n = len(self.g["faces"])
         sel_face = np.zeros(n, dtype=bool)
@@ -636,7 +701,10 @@ class App:
                 if self.sel is not None and self.truth_inst[self.sel] >= 0:
                     highlight["gt"] = self.truth_inst == self.truth_inst[self.sel]
         for k, rgb in colors.items():
-            ph = ImageTk.PhotoImage(compose(self.fid, self.shade, rgb, highlight[k]))
+            img = compose(self.fid, self.shade, rgb, highlight[k])
+            if img.size[0] != self.size:
+                img = img.resize((self.size, self.size), Image.BILINEAR)
+            ph = ImageTk.PhotoImage(img)
             lbl = self.panels[k][1]
             lbl.configure(image=ph)
             lbl.image = ph  # type: ignore[attr-defined]  # Referenz halten
@@ -648,7 +716,7 @@ class App:
 
             def go() -> None:
                 self.redraw_pending = False
-                self.redraw(full=True)
+                self.redraw(full=True, preview=self.drag is not None)
 
             self.root.after_idle(go)
 
@@ -698,10 +766,14 @@ class App:
         """
         moved = self.drag is not None and self.drag[2]
         self.drag = None
-        if moved or self.fid is None:
+        if moved:  # nach dem Drehen in voller Auflösung nachzeichnen
+            self.redraw(full=True)
             return
-        if 0 <= ev.y < SIZE and 0 <= ev.x < SIZE:
-            f = int(self.fid[ev.y, ev.x])
+        if self.fid is None:
+            return
+        if 0 <= ev.y < self.size and 0 <= ev.x < self.size:
+            scale = self.fid.shape[0] / self.size  # falls noch ein Vorschaubild aktiv ist
+            f = int(self.fid[int(ev.y * scale), int(ev.x * scale)])
             self.sel = None if f < 0 or f == self.sel else f
             self.update_info()
             self.redraw()
