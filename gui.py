@@ -18,6 +18,7 @@ import sys
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 import numpy as np
 import torch
@@ -39,6 +40,8 @@ SELECT_RGB = np.array([1.0, 0.85, 0.1])
 STOCK_RGB = np.array(to_rgb(COLORS[0]))
 SIZE = 440  # Start-Kantenlänge einer Ansicht in Pixeln; wächst mit dem Fenster
 MIN_SIZE = 220  # kleinste Ansicht
+INFO_ROWS = 6  # Zeilen im Detailbereich
+BAR_W = 180  # Länge eines Wahrscheinlichkeitsbalkens in Pixeln
 PREVIEW_ABOVE = 520  # grössere Ansichten werden beim Drehen in halber Auflösung gerastert
 DEFAULT_VIEW: View = (-55.0, 32.0)  # (Azimut, Elevation) in Grad
 
@@ -316,7 +319,7 @@ class App:
             bar,
             textvariable=self.file_var,
             state="readonly",
-            width=34,
+            width=28,
             values=[os.path.relpath(f, ROOT) for f in self.files],
         )
         cb.pack(side="left")
@@ -340,7 +343,7 @@ class App:
             textvariable=self.model_var,
             values=list(self.models),
             state="readonly",
-            width=16,
+            width=14,
         )
         mb.pack(side="left")
         mb.bind("<<ComboboxSelected>>", lambda e: self.run_model())
@@ -383,7 +386,7 @@ class App:
         ):
             f = ttk.Frame(self.inner)
             title_var = tk.StringVar(value=title)
-            ttk.Label(f, textvariable=title_var, font=("", 14, "bold")).pack(
+            ttk.Label(f, textvariable=title_var, font=("", 13, "bold")).pack(
                 pady=(0, 4)
             )
             lbl = tk.Label(f, image=blank, borderwidth=1, relief="solid", bg="white")
@@ -397,9 +400,7 @@ class App:
         # Legende + Details
         bottom = ttk.Frame(root, padding=(8, 0, 8, 8))
         self.bottom = bottom
-        leg = ttk.LabelFrame(
-            bottom, text="Klassen (Anzahl Flächen in der Vorhersage)", padding=6
-        )
+        leg = ttk.LabelFrame(bottom, text="Klassen (Flächen)", padding=6)
         leg.pack(side="left", fill="y")
         self.count_vars: list[tk.StringVar] = []
         for i, (name, col) in enumerate(zip(CLASSES, COLORS)):
@@ -411,25 +412,47 @@ class App:
 
         det = ttk.LabelFrame(bottom, text="Ausgewählte Fläche (anklicken)", padding=6)
         det.pack(side="left", fill="both", expand=True, padx=(8, 0))
-        self.info_var = tk.StringVar(
-            value="Klick auf eine Fläche in einer der Ansichten."
-        )
-        ttk.Label(det, textvariable=self.info_var, justify="left", width=38).pack(
-            side="left", anchor="n"
-        )
+        # Links eine Tabelle Bezeichnung | Wert, deren Werte bei Platzmangel
+        # umbrechen; rechts fest die Wahrscheinlichkeitsbalken.
+        self.info = ttk.Frame(det)
+        self.info.pack(side="left", fill="both", expand=True, anchor="n")
+        self.info.columnconfigure(1, weight=1)
+        self.info.bind("<Configure>", self.on_info_resize)
+        self.info_rows: list[tuple[ttk.Label, ttk.Label]] = []
+        for r in range(INFO_ROWS):
+            key = ttk.Label(self.info, font=("", 9, "bold"), foreground="#555")
+            val = ttk.Label(self.info, justify="left", wraplength=260)
+            key.grid(row=r, column=0, sticky="nw", padx=(0, 10), pady=1)
+            val.grid(row=r, column=1, sticky="nw", pady=1)
+            self.info_rows.append((key, val))
+        # Balkengrafik nach der Schriftgrösse bemessen (hängt von der DPI-Skalierung ab).
+        f = tkfont.nametofont("TkDefaultFont")
+        self.bar_x = max(f.measure(c) for c in CLASSES) + 12  # Balkenanfang
+        self.bar_row = f.metrics("linespace") + 6  # Zeilenhöhe
         self.bars = tk.Canvas(
             det,
-            width=330,
-            height=len(CLASSES) * 20,
+            width=self.bar_x + BAR_W + 8 + f.measure("100.0 %"),
+            height=len(CLASSES) * self.bar_row,
             highlightthickness=0,
             bg=root.cget("bg"),
         )
-        self.bars.pack(side="left", anchor="n", padx=(8, 0))
+        # vor der Tabelle packen: die Balken behalten ihre Breite, die Tabelle nimmt den Rest
+        self.bars.pack(side="right", anchor="n", padx=(12, 0), before=self.info)
 
         self.status = tk.StringVar(value="Bereit.")
-        ttk.Label(
-            root, textvariable=self.status, anchor="w", padding=(8, 3), relief="sunken"
-        ).pack(side="bottom", fill="x")
+        status = ttk.Label(
+            root,
+            textvariable=self.status,
+            anchor="w",
+            justify="left",
+            padding=(8, 3),
+            relief="sunken",
+        )
+        status.pack(side="bottom", fill="x")
+        # Lange Statusmeldungen umbrechen statt abschneiden.
+        status.bind(
+            "<Configure>", lambda e: status.configure(wraplength=max(200, e.width - 16))
+        )
         # Reihenfolge der pack-Aufrufe = Priorität: Statuszeile und Detailbereich
         # behalten ihre Höhe, die Ansichten bekommen den Rest des Fensters.
         bottom.pack(side="bottom", fill="x")
@@ -448,7 +471,10 @@ class App:
             + 30  # Statuszeile
         )
         root.geometry(f"{max(width, bar.winfo_reqwidth())}x{height}")
-        root.minsize(2 * (MIN_SIZE + 14) + 16, height - SIZE + MIN_SIZE)
+        root.minsize(
+            max(2 * (MIN_SIZE + 14) + 16, bar.winfo_reqwidth()),
+            height - SIZE + MIN_SIZE,
+        )
 
         self.layout_panels()
         start = (
@@ -778,11 +804,36 @@ class App:
             self.update_info()
             self.redraw()
 
+    def on_info_resize(self, ev: tk.Event) -> None:
+        """Umbruchbreite der Werte an die Breite des Detailbereichs anpassen."""
+        key_w = max((k.winfo_reqwidth() for k, _ in self.info_rows), default=0)
+        wrap = max(120, ev.width - key_w - 16)
+        for _, val in self.info_rows:
+            val.configure(wraplength=wrap)
+
+    def set_info(self, rows: list[tuple[str, str]]) -> None:
+        """Detailtabelle füllen; nicht benötigte Zeilen werden ausgeblendet.
+
+        Parameters
+        ----------
+        rows : list of (str, str)
+            (Bezeichnung, Wert) je Zeile, höchstens :data:`INFO_ROWS`.
+        """
+        for r, (key, val) in enumerate(self.info_rows):
+            if r < len(rows):
+                key.configure(text=rows[r][0])
+                val.configure(text=rows[r][1])
+                key.grid()
+                val.grid()
+            else:
+                key.grid_remove()
+                val.grid_remove()
+
     def update_info(self) -> None:
-        """Detailbereich für die ausgewählte Fläche füllen: Typ, Nachbarn, Vorhersage, Balkendiagramm."""
+        """Detailbereich für die ausgewählte Fläche füllen: Typ, Nachbarn, Vorhersage, Instanz, Balkendiagramm."""
         self.bars.delete("all")
         if self.sel is None or self.g is None or self.pred is None or self.prob is None:
-            self.info_var.set("Klick auf eine Fläche in einer der Ansichten.")
+            self.set_info([("", "Klick auf eine Fläche in einer der Ansichten.")])
             return
         i = self.sel
         x = self.g["x"][i]
@@ -790,27 +841,25 @@ class App:
             int(np.argmax(x[:6]))
         ]  # die ersten 6 Attribute sind der Flächentyp-One-Hot
         nb = len(set(self.g["edge_index"][1][self.g["edge_index"][0] == i].tolist()))
-        lines = [
-            f"Fläche {i}  ·  {ftype}",
-            f"Nachbarflächen im AAG: {nb}",
-            f"Vorhersage: {CLASSES[self.pred[i]]} ({self.prob[i].max() * 100:.1f} %)",
+        rows = [
+            ("Fläche", f"{i}  ·  {ftype}  ·  {nb} Nachbarn im AAG"),
+            ("Vorhersage", f"{CLASSES[self.pred[i]]} ({self.prob[i].max() * 100:.1f} %)"),
         ]
         if self.truth is not None:
             ok = "✓" if self.truth[i] == self.pred[i] else "✗"
-            lines.append(f"Ground Truth: {CLASSES[self.truth[i]]}  {ok}")
+            rows.append(("Ground Truth", f"{CLASSES[self.truth[i]]}  {ok}"))
         if self.inst is not None and self.inst_cls is not None:
             k = int(self.inst[i])
+            faces: set[int] = set()
             if k < 0:
-                lines.append("Instanz (Vorhersage): keine (stock)")
+                rows.append(("Instanz", "keine (stock)"))
             else:
                 faces = set(np.where(self.inst == k)[0].tolist())
-                lines.append(
-                    f"Instanz (Vorhersage): {len(faces)} Flächen, {CLASSES[self.inst_cls[k]]}"
-                )
+                rows.append(("Instanz", f"{len(faces)} Flächen  ·  {CLASSES[self.inst_cls[k]]}"))
             if self.truth_inst is not None and self.truth is not None:
                 t = int(self.truth_inst[i])
                 if t < 0:
-                    lines.append("Instanz (GT): keine (stock)")
+                    rows.append(("Instanz GT", "keine (stock)"))
                 else:
                     t_faces = set(np.where(self.truth_inst == t)[0].tolist())
                     if k >= 0 and faces == t_faces:
@@ -822,20 +871,34 @@ class App:
                         verdict = "✗ zerteilt"
                     else:
                         verdict = "✗ abweichend"
-                    lines.append(f"Instanz (GT): {len(t_faces)} Flächen  {verdict}")
-        self.info_var.set("\n".join(lines))
-        w = 200
+                    rows.append(("Instanz GT", f"{len(t_faces)} Flächen  ·  {verdict}"))
+        self.set_info(rows)
+        x0, h = self.bar_x, self.bar_row
         for k, (name, col, p) in enumerate(zip(CLASSES, COLORS, self.prob[i])):
-            y = k * 20 + 3
-            self.bars.create_text(0, y + 7, text=name, anchor="w")
-            self.bars.create_rectangle(95, y, 95 + w, y + 14, outline="#999")
-            self.bars.create_rectangle(95, y, 95 + w * p, y + 14, fill=col, outline="")
+            y = k * h + 3
+            self.bars.create_text(0, y + (h - 6) / 2, text=name, anchor="w")
+            self.bars.create_rectangle(x0, y, x0 + BAR_W, y + h - 6, outline="#999")
+            if BAR_W * p >= 1:  # sonst bliebe bei 0 % ein farbiger Strich
+                self.bars.create_rectangle(
+                    x0, y, x0 + BAR_W * p, y + h - 6, fill=col, outline=""
+                )
             self.bars.create_text(
-                95 + w + 6, y + 7, text=f"{p * 100:5.1f} %", anchor="w"
+                x0 + BAR_W + 6, y + (h - 6) / 2, text=f"{p * 100:5.1f} %", anchor="w"
             )
+
+def enable_dpi_awareness() -> None:
+    """Unter Windows mit Skalierung (z. B. 125 %) scharf statt hochskaliert zeichnen."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):  # ältere Windows-Versionen
+            pass
 
 
 if __name__ == "__main__":
+    enable_dpi_awareness()
     root = tk.Tk()
     App(root, sys.argv[1] if len(sys.argv) > 1 else None)
     root.mainloop()

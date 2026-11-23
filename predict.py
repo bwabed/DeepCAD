@@ -389,12 +389,12 @@ def render(
         handles,
         CLASSES,
         loc="lower center",
-        ncol=len(CLASSES),
+        ncol=len(CLASSES) if len(panels) > 1 else (len(CLASSES) + 1) // 2,
         fontsize=9,
         frameon=False,
     )
     fig.suptitle(title)
-    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    fig.tight_layout(rect=(0, 0.05 if len(panels) > 1 else 0.09, 1, 1))
     fig.savefig(png, dpi=110)
     plt.close(fig)
 
