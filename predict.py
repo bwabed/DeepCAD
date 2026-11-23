@@ -242,60 +242,141 @@ def view_basis(
     return d, right, up
 
 
-#: Covered pixels of a triangle: rows, cols and the three barycentric weights.
-PixelHits = tuple[
-    NDArray[np.int_],
-    NDArray[np.int_],
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-]
+#: Max. number of candidate pixels processed at once by :func:`rasterize` (memory bound).
+RASTER_CHUNK = 4_000_000
 
 
-def rasterize_triangle(q: NDArray[np.float64], size: int) -> PixelHits | None:
-    """Find the pixels covered by a 2D triangle.
+def rasterize(
+    tris: NDArray[np.float64],
+    view: View,
+    center: NDArray[np.float64],
+    scale: float,
+    size: int,
+) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """Z-buffer rasterization of all triangles at once (orthographic, Lambert shading).
+
+    Fully vectorized with numpy, no loop over triangles:
+
+    1. For every triangle and every image row of its bounding box, the
+       x-range covered by the triangle is computed from the barycentric
+       half-planes (a scanline span, widened by one pixel for safety).
+    2. The spans are expanded to candidate pixels; the exact barycentric
+       test keeps the covered ones (same test as a per-pixel rasterizer).
+    3. Z-buffer: the closest candidate per pixel wins (``np.maximum.at``).
+
+    Spans instead of bounding boxes matter for long thin triangles (large
+    panels), whose boxes are mostly empty. Candidates are processed in chunks
+    of at most :data:`RASTER_CHUNK` pixels.
 
     Parameters
     ----------
-    q : ndarray, shape (3, 2)
-        Triangle corners in pixel coordinates.
+    tris : ndarray, shape (n, 3, 3)
+        Triangles in world coordinates.
+    view : View
+        (azimuth, elevation) in degrees.
+    center : ndarray, shape (3,)
+        World point that is mapped to the image center.
+    scale : float
+        Pixels per model unit.
     size : int
-        Image width and height.
+        Image width and height in pixels.
 
     Returns
     -------
-    PixelHits or None
-        ``(rows, cols, w0, w1, w2)`` for all covered pixels, where the w's are
-        the barycentric coordinates of the pixel centers (for interpolating
-        depth). ``None`` for degenerate triangles.
+    tri_id : ndarray of int64, shape (size, size)
+        Index of the visible triangle per pixel, -1 = background. Row 0 is the
+        top of the image.
+    shade : ndarray, shape (size, size)
+        Brightness per pixel in [0.35, 1] (0 for background).
     """
-    # Bounding box of the triangle, clipped to the image.
-    x0, y0 = np.floor(q.min(0)).astype(int).clip(0, size - 1)
-    x1, y1 = np.ceil(q.max(0)).astype(int).clip(0, size - 1)
-    X, Y = np.meshgrid(
-        np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5
-    )  # pixel centers
-    den = (q[1, 1] - q[2, 1]) * (q[0, 0] - q[2, 0]) + (q[2, 0] - q[1, 0]) * (
-        q[0, 1] - q[2, 1]
+    d, right, up = view_basis(view)
+    light = d + 0.6 * up + 0.3 * right  # light from slightly above/right of the camera
+    light /= np.linalg.norm(light)
+    rel = tris - center
+    q = np.stack([rel @ right, rel @ up], -1) * scale + size / 2  # (n, 3, 2) pixel coords
+    z = rel @ d  # (n, 3) depth, larger = closer to the viewer
+    normal = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    norm = np.linalg.norm(normal, axis=1)
+    tri_shade = 0.35 + 0.65 * np.abs(normal @ light) / np.maximum(norm, 1e-300)
+
+    # Barycentric coordinates w0 = a0*X + b0*Y + c0 (same for w1), per triangle.
+    (x_0, y_0), (x_1, y_1), (x_2, y_2) = q[:, 0].T, q[:, 1].T, q[:, 2].T
+    den = (y_1 - y_2) * (x_0 - x_2) + (x_2 - x_1) * (y_0 - y_2)
+    ok = (norm > 1e-12) & (np.abs(den) > 1e-12)
+    den = np.where(ok, den, 1.0)
+    a0, b0 = (y_1 - y_2) / den, (x_2 - x_1) / den
+    a1, b1 = (y_2 - y_0) / den, (x_0 - x_2) / den
+    c0, c1 = -a0 * x_2 - b0 * y_2, -a1 * x_2 - b1 * y_2
+
+    a2, b2, c2 = -(a0 + a1), -(b0 + b1), 1 - c0 - c1  # w2 = 1 - w0 - w1
+
+    # Rows of the bounding box, clipped to the image; triangles outside get none.
+    lo, hi = q.min(1), q.max(1)
+    ok &= (hi >= 0).all(1) & (lo <= size).all(1)
+    by0 = np.floor(lo[:, 1]).astype(np.int64).clip(0, size - 1)
+    by1 = np.ceil(hi[:, 1]).astype(np.int64).clip(0, size - 1)
+    n_rows = np.where(ok, by1 - by0 + 1, 0)
+
+    # 1. Scanline spans: one entry per (triangle, row).
+    st = np.repeat(np.arange(len(tris)), n_rows)
+    row = by0[st] + np.arange(n_rows.sum()) - np.repeat(np.cumsum(n_rows) - n_rows, n_rows)
+    Y = row + 0.5
+    xl = np.full(len(st), -np.inf)
+    xr = np.full(len(st), np.inf)
+    for a, b, c in ((a0, b0, c0), (a1, b1, c1), (a2, b2, c2)):
+        # w = a*X + b*Y + c >= 0 is a half-line in X on this row.
+        a_, rest = a[st], b[st] * Y + c[st] + 1e-6
+        with np.errstate(divide="ignore", invalid="ignore"):
+            bound = -rest / a_
+        xl = np.where(a_ > 0, np.maximum(xl, bound), xl)
+        xr = np.where(a_ < 0, np.minimum(xr, bound), xr)
+        empty = (a_ == 0) & (rest < 0)  # edge parallel to the row and row outside
+        xr = np.where(empty, -np.inf, xr)
+    # Pixel centers px + 0.5 inside [xl, xr], widened by one pixel (exact test follows).
+    px0 = np.floor(np.nan_to_num(xl - 0.5, neginf=-1.0, posinf=size)).astype(np.int64)
+    px1 = np.ceil(np.nan_to_num(xr - 0.5, neginf=-1.0, posinf=size)).astype(np.int64)
+    px0, px1 = px0.clip(0, size - 1), px1.clip(-1, size - 1)
+    span = np.maximum(px1 - px0 + 1, 0)
+    keep = span > 0
+    st, row, px0, span = st[keep], row[keep], px0[keep], span[keep]
+
+    best_z = np.full(size * size, -np.inf)
+    best_t = np.full(size * size, -1, dtype=np.int64)
+    # Split the spans into chunks with a bounded number of candidate pixels.
+    cum = np.cumsum(span)
+    cuts = np.unique(
+        np.searchsorted(cum, np.arange(RASTER_CHUNK, cum[-1] if len(cum) else 0, RASTER_CHUNK))
     )
-    if abs(den) < 1e-12:
-        return None
-    w0 = (
-        (q[1, 1] - q[2, 1]) * (X - q[2, 0]) + (q[2, 0] - q[1, 0]) * (Y - q[2, 1])
-    ) / den
-    w1 = (
-        (q[2, 1] - q[0, 1]) * (X - q[2, 0]) + (q[0, 0] - q[2, 0]) * (Y - q[2, 1])
-    ) / den
-    w2 = 1 - w0 - w1
-    inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
-    rows, cols = (Y[inside] - 0.5).astype(int), (X[inside] - 0.5).astype(int)
-    return rows, cols, w0[inside], w1[inside], w2[inside]
+    for sl in np.split(np.arange(len(span)), cuts):
+        if not len(sl):
+            continue
+        cnt = span[sl]
+        # 2. Expand the spans to pixels and apply the exact barycentric test.
+        t = np.repeat(st[sl], cnt)
+        py = np.repeat(row[sl], cnt)
+        px = np.repeat(px0[sl], cnt) + np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+        X, Yp = px + 0.5, py + 0.5
+        w0 = a0[t] * X + b0[t] * Yp + c0[t]
+        w1 = a1[t] * X + b1[t] * Yp + c1[t]
+        w2 = 1 - w0 - w1
+        inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+        t, w0, w1, w2 = t[inside], w0[inside], w1[inside], w2[inside]
+        pix = py[inside] * size + px[inside]
+        zz = w0 * z[t, 0] + w1 * z[t, 1] + w2 * z[t, 2]
+        # 3. Z-buffer: per-pixel maximum depth, then the triangle that reached it.
+        np.maximum.at(best_z, pix, zz)
+        win = zz >= best_z[pix]
+        best_t[pix[win]] = t[win]
+
+    tri_id = best_t.reshape(size, size)[::-1]  # image rows go top-down, our y axis goes up
+    shade = np.where(tri_id >= 0, tri_shade[np.maximum(tri_id, 0)], 0.0)
+    return tri_id, shade
 
 
 def _raster(
     tris: NDArray[np.float64], cols: Sequence[str], view: View, size: int = 520
 ) -> NDArray[np.float64]:
-    """Render triangles with a tiny z-buffer (orthographic, Lambert shading).
+    """Render triangles with one color each (see :func:`rasterize`).
 
     Parameters
     ----------
@@ -313,33 +394,19 @@ def _raster(
     ndarray, shape (size, size, 3)
         RGB image with values in [0, 1], white background.
     """
-    d, right, up = view_basis(view)
+    _, right, up = view_basis(view)
     points = tris.reshape(-1, 3)
     center = points.mean(0)
     uv = np.stack([(points - center) @ right, (points - center) @ up], 1)
     scale = 0.9 * size / (2 * np.abs(uv).max())  # fit the part into 90 % of the image
+    tri_id, shade = rasterize(tris, view, center, scale, size)
+    # Convert the color names once per distinct color, not once per triangle.
+    names, inverse = np.unique(np.asarray(cols), return_inverse=True)
+    rgb = np.array([matplotlib.colors.to_rgb(c) for c in names])[inverse]
     img = np.ones((size, size, 3))
-    zbuf = np.full((size, size), -np.inf)  # larger z = closer to the viewer
-    light = d + 0.6 * up + 0.3 * right  # light from slightly above/right of the camera
-    light /= np.linalg.norm(light)
-    for t, col in zip(tris, cols):
-        n = np.cross(t[1] - t[0], t[2] - t[0])
-        if np.linalg.norm(n) < 1e-12:
-            continue
-        n /= np.linalg.norm(n)
-        shade = 0.35 + 0.65 * abs(n @ light)  # ambient + two-sided diffuse
-        q = np.stack([(t - center) @ right, (t - center) @ up], 1) * scale + size / 2
-        z = (t - center) @ d
-        hit = rasterize_triangle(q, size)
-        if hit is None:
-            continue
-        yy, xx, w0, w1, w2 = hit
-        zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
-        front = zz > zbuf[yy, xx]  # depth test
-        yy, xx = yy[front], xx[front]
-        zbuf[yy, xx] = zz[front]
-        img[yy, xx] = np.asarray(matplotlib.colors.to_rgb(col)) * shade
-    return img[::-1]  # image rows go top-down, our y axis goes up
+    m = tri_id >= 0
+    img[m] = rgb[tri_id[m]] * shade[m, None]
+    return img
 
 
 def render(

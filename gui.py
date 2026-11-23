@@ -16,6 +16,7 @@ import glob
 import os
 import sys
 import time
+from typing import NamedTuple
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
@@ -24,12 +25,12 @@ import numpy as np
 import torch
 from matplotlib.colors import to_rgb
 from numpy.typing import NDArray
-from PIL import Image, ImageTk
+from PIL import Image, ImageChops, ImageTk
 
 from aag.generate import CLASSES, mesh_shape
 from aag.graph import AAG, build_aag
 from aag.model import AAGNetLite, collate, group_instances
-from predict import COLORS, View, _mesh, rasterize_triangle, read_step, view_basis
+from predict import COLORS, View, _mesh, rasterize, read_step
 from predict import load_model as _load_model_uncached
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -59,7 +60,7 @@ def raster_ids(
 ) -> tuple[NDArray[np.int32], NDArray[np.float64]]:
     """Teil rastern und pro Pixel Flächenindex und Helligkeit liefern.
 
-    Z-Buffer wie ``predict._raster``, aber ohne Farben. So wird pro Ansicht nur
+    Z-Buffer über ``predict.rasterize``, aber ohne Farben. So wird pro Ansicht nur
     einmal gerastert, eingefärbt wird danach beliebig (siehe :func:`compose`).
 
     Parameters
@@ -85,69 +86,87 @@ def raster_ids(
     shade : ndarray, shape (size, size)
         Helligkeit je Pixel in [0, 1].
     """
-    d, right, up = view_basis(view)
-    light = d + 0.6 * up + 0.3 * right
-    light /= np.linalg.norm(light)
     s = 0.92 * size / (2 * radius)  # feste Skalierung -> kein "Pumpen" beim Drehen
-    fid = np.full((size, size), -1, dtype=np.int32)
-    shade = np.zeros((size, size))
-    zb = np.full((size, size), -np.inf)  # grösseres z = näher an der Kamera
-    for t, f in zip(tris, tri_face):
-        n = np.cross(t[1] - t[0], t[2] - t[0])
-        nn = np.linalg.norm(n)
-        if nn < 1e-12:  # entartetes Dreieck
-            continue
-        sh = 0.35 + 0.65 * abs(n @ light) / nn  # Umgebungslicht + beidseitiges Lambert
-        q = np.stack([(t - center) @ right, (t - center) @ up], 1) * s + size / 2
-        z = (t - center) @ d
-        hit = rasterize_triangle(q, size)
-        if hit is None:
-            continue
-        yy, xx, w0, w1, w2 = hit
-        zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
-        front = zz > zb[yy, xx]  # Tiefentest
-        yy, xx = yy[front], xx[front]
-        zb[yy, xx] = zz[front]
-        fid[yy, xx] = f
-        shade[yy, xx] = sh
-    return fid[::-1], shade[::-1]  # Bildzeilen laufen von oben nach unten
+    tri_id, shade = rasterize(tris, view, center, s, size)
+    fid = np.where(tri_id >= 0, tri_face[np.maximum(tri_id, 0)], -1).astype(np.int32)
+    return fid, shade
 
 
-def compose(
-    fid: NDArray[np.int32],
-    shade: NDArray[np.float64],
-    face_rgb: NDArray[np.float64],
-    selected: NDArray[np.bool_] | None = None,
-) -> Image.Image:
-    """Flächen-ID-Bild einfärben, Flächengrenzen zeichnen und die Auswahl markieren.
+class Prepared(NamedTuple):
+    """Vorberechnete Rasterdaten für :func:`compose`, siehe :func:`prepare`."""
+
+    idx: NDArray[np.int32]  # fid + 1, 0 = Hintergrund
+    light: NDArray[np.float32]  # Helligkeit, an Flächengrenzen halbiert, Hintergrund 1
+    index_img: Image.Image | None  # idx als Palettenbild (nur bei < 256 Flächen)
+    light_img: Image.Image  # light als RGB-Bild (für ImageChops.multiply)
+
+
+def prepare(fid: NDArray[np.int32], shade: NDArray[np.float64]) -> Prepared:
+    """Alles vorberechnen, was nur von der Rasterung abhängt, nicht von den Farben.
+
+    Wird einmal pro Rasterung aufgerufen; :func:`compose` färbt danach jede
+    Ansicht nur noch über eine Palette ein (schnell, in PIL statt numpy).
 
     Parameters
     ----------
     fid : ndarray of int32, shape (h, w)
-        Flächenindex je Pixel aus :func:`raster_ids`.
+        Flächenindex je Pixel aus :func:`raster_ids`, -1 = Hintergrund.
     shade : ndarray, shape (h, w)
         Helligkeit je Pixel aus :func:`raster_ids`.
+
+    Returns
+    -------
+    Prepared
+    """
+    edge = np.zeros(fid.shape, dtype=bool)
+    edge[1:, :] |= fid[1:, :] != fid[:-1, :]
+    edge[:, 1:] |= fid[:, 1:] != fid[:, :-1]
+    light = np.where(fid >= 0, shade, 1.0).astype(np.float32)
+    light[edge] *= 0.5  # Flächengrenzen (auch zum Hintergrund) abdunkeln
+    idx = (fid + 1).astype(np.int32)
+    index_img = (
+        Image.fromarray(idx.astype(np.uint8), mode="P") if idx.max() < 256 else None
+    )
+    light_img = Image.fromarray((light * 255).astype(np.uint8), mode="L").convert("RGB")
+    return Prepared(idx, light, index_img, light_img)
+
+
+def compose(
+    prep: Prepared,
+    face_rgb: NDArray[np.float64],
+    selected: NDArray[np.bool_] | None = None,
+) -> Image.Image:
+    """Rasterbild einfärben, Flächengrenzen abdunkeln und die Auswahl markieren.
+
+    Parameters
+    ----------
+    prep : Prepared
+        Ergebnis von :func:`prepare`.
     face_rgb : ndarray, shape (n_faces, 3)
         RGB-Farbe je Fläche, Werte in [0, 1].
     selected : ndarray of bool, shape (n_faces,), optional
-        Hervorzuhebende Flächen.
+        Hervorzuhebende Flächen: 45 % eigene Farbe + 55 % Markierungsfarbe,
+        danach schattiert wie alle Flächen.
 
     Returns
     -------
     PIL.Image.Image
         Fertiges RGB-Bild.
     """
-    img = np.ones(fid.shape + (3,))
-    m = fid >= 0
-    img[m] = face_rgb[fid[m]] * shade[m, None]
+    # Farbtabelle: Eintrag 0 = Hintergrund (weiss), danach eine Zeile je Fläche.
+    lut = np.vstack([np.ones((1, 3)), face_rgb])
     if selected is not None and selected.any():
-        s = m & selected[np.maximum(fid, 0)]
-        img[s] = 0.45 * img[s] + 0.55 * SELECT_RGB
-    edge = np.zeros_like(m)
-    edge[1:, :] |= fid[1:, :] != fid[:-1, :]
-    edge[:, 1:] |= fid[:, 1:] != fid[:, :-1]
-    img[edge] *= 0.5
-    return Image.fromarray((img.clip(0, 1) * 255).astype(np.uint8))
+        sel = np.concatenate([[False], selected])
+        lut[sel] = 0.45 * lut[sel] + 0.55 * SELECT_RGB
+    lut8 = (lut.clip(0, 1) * 255).round().astype(np.uint8)
+    if prep.index_img is not None:  # schneller Weg: Palette + Multiplikation in C
+        img = prep.index_img.copy()
+        palette = np.zeros((256, 3), dtype=np.uint8)
+        palette[: len(lut8)] = lut8
+        img.putpalette(palette.tobytes())
+        return ImageChops.multiply(img.convert("RGB"), prep.light_img)
+    img = lut8[prep.idx].astype(np.float32) * prep.light[..., None]
+    return Image.fromarray(img.astype(np.uint8))
 
 
 def instance_colors(inst: NDArray[np.int64]) -> NDArray[np.float64]:
@@ -303,6 +322,7 @@ class App:
         self.redraw_pending = False
         self.fid: NDArray[np.int32] | None = None
         self.shade: NDArray[np.float64] | None = None
+        self.prep: Prepared | None = None  # vorberechnete Rasterdaten, siehe prepare()
         self.pred: NDArray[np.int_] | None = None
         self.prob: NDArray[np.float32] | None = None
 
@@ -709,6 +729,7 @@ class App:
             self.fid, self.shade = raster_ids(
                 self.tris, self.tri_face, self.view, self.center, self.radius, size=res
             )
+            self.prep = prepare(self.fid, self.shade)
         n = len(self.g["faces"])
         sel_face = np.zeros(n, dtype=bool)
         if self.sel is not None:
@@ -727,7 +748,7 @@ class App:
                 if self.sel is not None and self.truth_inst[self.sel] >= 0:
                     highlight["gt"] = self.truth_inst == self.truth_inst[self.sel]
         for k, rgb in colors.items():
-            img = compose(self.fid, self.shade, rgb, highlight[k])
+            img = compose(self.prep, rgb, highlight[k])
             if img.size[0] != self.size:
                 img = img.resize((self.size, self.size), Image.BILINEAR)
             ph = ImageTk.PhotoImage(img)
