@@ -31,9 +31,10 @@ the model predicts whether both belong to the same machining operation.
 Because the node attributes are position-invariant, two identical holes have
 (almost) identical embeddings; the pair MLP therefore also gets invariant pair
 attributes (:data:`PAIR_DIM`): centroid distance, hop distance in the AAG,
-and whether the two surfaces are parallel and coplanar (planes) or coaxial
+whether the two surfaces are parallel and coplanar (planes) or coaxial
 (cylinders/cones) - pieces of one groove that a cutout cut in two lie in the
-same planes.
+same planes - and the offset between their "floors" (:func:`floor_offset`):
+two touching pockets of different depth cannot be one instance.
 Instances are then formed with :func:`group_instances` (average linkage).
 """
 
@@ -54,9 +55,14 @@ if (
 
 
 #: Pair attributes: centroid distance, log of it, hop distance / MAX_HOP, adjacent
-#: flag, |d_i . d_j| (parallel surfaces), log of the plane/axis offset, and a flag
-#: whether that offset is defined (both planes or both cylinders/cones).
-PAIR_DIM = 7
+#: flag, |d_i . d_j| (parallel surfaces), log of the plane/axis offset, a flag
+#: whether that offset is defined (both planes or both cylinders/cones), log of
+#: the "floor offset" and a flag whether it is defined (see pair_attributes).
+PAIR_DIM = 9
+#: Index of the "concave" entry in the edge convexity one-hot (aag.graph.CONCAVE).
+CONCAVE_ATTR = 1
+#: Normals with |n_i . n_j| above this count as parallel.
+PARALLEL_TOL = 0.9999
 #: Hop distances are capped at this value.
 MAX_HOP = 8
 
@@ -283,6 +289,8 @@ def pair_attributes(g: AAG) -> tuple[np.ndarray, np.ndarray]:
         |d_i . d_j|, log(offset + 1e-3) and "offset defined" flag. The
         offset is the symmetrised distance of each face's anchor from the
         other face's plane (two planes) or axis (two cylinders/cones).
+        Then log(floor offset + 1e-3) and "floor offset defined" flag, see
+        :func:`floor_offset`.
     """
     if "_pairs" in g:
         return g["_pairs"]  # type: ignore[typeddict-item]
@@ -312,6 +320,9 @@ def pair_attributes(g: AAG) -> tuple[np.ndarray, np.ndarray]:
     defined = (kind[i] == kind[j]) & (kind[i] > 0)
     offset = np.where(kind[i] == 1, plane_off, axis_off)
     log_off = np.where(defined, np.log(offset + 1e-3), 0.0)
+    floor = floor_offset(g)[i, j]
+    floor_defined = np.isfinite(floor)
+    log_floor = np.where(floor_defined, np.log(np.where(floor_defined, floor, 0) + 1e-3), 0.0)
     attr = np.stack(
         [
             dist,
@@ -321,11 +332,54 @@ def pair_attributes(g: AAG) -> tuple[np.ndarray, np.ndarray]:
             parallel,
             log_off,
             defined.astype(np.float32),
+            log_floor,
+            floor_defined.astype(np.float32),
         ],
         1,
     ).astype(np.float32)
     g["_pairs"] = (np.stack([i, j]).astype(np.int64), attr)  # type: ignore[typeddict-unknown-key]
     return g["_pairs"]  # type: ignore[typeddict-item]
+
+
+def floor_offset(g: AAG) -> np.ndarray:
+    """Offset between the "floors" of every pair of faces.
+
+    Floor candidates of a face are the planar faces adjacent to it over a
+    *concave* edge (for a pocket wall: the pocket floor), plus the face itself
+    if it is planar. The floor offset of faces i and j is the smallest
+    distance between a floor candidate of i and a parallel floor candidate of
+    j. Walls of one pocket share their floor (offset 0); walls of two pockets
+    of different depth do not. Position-invariant like all pair attributes.
+
+    Parameters
+    ----------
+    g : AAG
+        Graph with ``edge_index``, ``edge_attr`` and ``axis``.
+
+    Returns
+    -------
+    ndarray, shape (n_faces, n_faces)
+        Floor offset in units of sqrt(total area); ``inf`` if the two faces
+        have no parallel floor candidates.
+    """
+    n = len(g["x"])
+    kind, d, a = g["axis"][:, 0], g["axis"][:, 1:4], g["axis"][:, 4:]
+    planar = kind == 1
+    # cand[f, c]: c is a floor candidate of f
+    cand = np.zeros((n, n), dtype=bool)
+    src, dst = g["edge_index"]
+    concave = g["edge_attr"][:, CONCAVE_ATTR] > 0.5
+    cand[src[concave], dst[concave]] = True
+    cand[np.arange(n), np.arange(n)] = True
+    cand &= planar[None, :]
+    # Plane offset between all pairs of parallel planar faces (inf otherwise).
+    delta = a[None, :, :] - a[:, None, :]
+    off = 0.5 * (np.abs((delta * d[:, None, :]).sum(-1)) + np.abs((delta * d[None, :, :]).sum(-1)))
+    parallel = np.abs(d @ d.T) > PARALLEL_TOL
+    off = np.where(parallel & planar[:, None] & planar[None, :], off, np.inf)
+    # best[i, d] = min over candidates c of i of off[c, d]; result[i, j] = min over candidates d of j.
+    best = np.where(cand[:, :, None], off[None, :, :], np.inf).min(1)
+    return np.where(cand[None, :, :], best[:, None, :], np.inf).min(2)
 
 
 def group_instances(
@@ -416,8 +470,9 @@ def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
         and ``y`` if the graphs had labels. If all graphs have ``pos`` and ``axis``, also
         ``pair_index``/``pair_attr`` (all face pairs within each graph, see
         :func:`pair_attributes`); with instance labels ``inst`` additionally
-        ``pair_same`` (1 = same instance) and ``pair_mask`` (both faces belong
-        to a feature, i.e. the pair takes part in the instance loss).
+        ``pair_same`` (1 = same instance), ``pair_mask`` (both faces belong
+        to a feature, i.e. the pair takes part in the instance loss) and
+        ``pair_hard`` (same class but different instance: hard negatives).
     """
     xs, edge_indices, edge_attrs, ys, batch_ids = [], [], [], [], []
     offset = 0
@@ -439,7 +494,7 @@ def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
     if ys:
         out["y"] = torch.cat(ys)
     if all("pos" in g and "axis" in g for g in graphs):
-        pidx, pattr, same, mask = [], [], [], []
+        pidx, pattr, same, mask, hard = [], [], [], [], []
         offset = 0
         for g in graphs:
             pi, pa = pair_attributes(g)
@@ -449,10 +504,17 @@ def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:
                 a, b = g["inst"][pi[0]], g["inst"][pi[1]]
                 same.append(torch.from_numpy((a == b) & (a >= 0)).float())
                 mask.append(torch.from_numpy((a >= 0) & (b >= 0)))
+                # hard negatives: same class, different instance
+                hard.append(
+                    torch.from_numpy(
+                        (a >= 0) & (b >= 0) & (a != b) & (g["y"][pi[0]] == g["y"][pi[1]])
+                    )
+                )
             offset += len(g["x"])
         out["pair_index"] = torch.cat(pidx, 1)
         out["pair_attr"] = torch.cat(pattr)
         if len(same) == len(graphs):
             out["pair_same"] = torch.cat(same)
             out["pair_mask"] = torch.cat(mask)
+            out["pair_hard"] = torch.cat(hard)
     return out

@@ -19,7 +19,9 @@ Reported metrics:
 
 If the dataset has instance labels (``inst``), the model also learns the
 pairwise instance head (loss = CE + ``lambda_inst`` * BCE on face pairs whose
-faces both belong to a feature). Instance metrics:
+faces both belong to a feature; pairs of the same class but different
+instances weigh ``hard_weight`` times more). Instances are formed by
+average-linkage clustering (``aag.model.group_instances``). Instance metrics:
 
 * inst P/R/F1     - a predicted instance is correct if its face set *and*
                     class exactly match a ground-truth instance,
@@ -232,6 +234,12 @@ def main() -> None:
     ap.add_argument(
         "--lambda_inst", type=float, default=1.0, help="weight of the instance loss"
     )
+    ap.add_argument(
+        "--hard_weight",
+        type=float,
+        default=5.0,
+        help="loss weight of hard negative pairs (same class, different instance)",
+    )
     ap.add_argument("--out", default="model.pt", help="checkpoint path")
     args = ap.parse_args()
     torch.manual_seed(0)
@@ -304,8 +312,11 @@ def main() -> None:
                 pair_logits = model.pair_logits(
                     feat, b["pair_index"][:, m], b["pair_attr"][m]
                 )
+                # Hard negatives (same class, different instance) weigh more:
+                # different-class pairs are trivially "different instance".
+                weight = 1.0 + (args.hard_weight - 1.0) * b["pair_hard"][m].float()
                 loss = loss + args.lambda_inst * F.binary_cross_entropy_with_logits(
-                    pair_logits, b["pair_same"][m], pos_weight=pos_weight
+                    pair_logits, b["pair_same"][m], weight=weight, pos_weight=pos_weight
                 )
             opt.zero_grad()
             loss.backward()
