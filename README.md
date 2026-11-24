@@ -31,6 +31,12 @@ python demo.py      # legt einmalig examples/demo_part.step (+ Labels) an
 python gui.py       # optional: python gui.py teil.step
 ```
 
+Enthalten die Daten Instanz-Labels (Standard bei `build_dataset.py`), lernt `train.py` zusätzlich den Instanz-Kopf (`--no_instance` schaltet ihn ab). Teile mit Instanzfehlern für die GUI exportieren (nach `data/cases/`, erscheinen in der Auswahlliste):
+
+```bash
+python find_cases.py --model runs/instance.pt --n 20
+```
+
 Ablationen:
 
 ```bash
@@ -59,9 +65,27 @@ Bewusst nur lageunabhängige Größen, damit das Modell rotations- und translati
 
 - Synthetische Platten und Quader mit 7 Feature-Klassen. Für die Arbeit: auf MFCAD++ oder MFInstSeg wechseln (24 Klassen, viel mehr Überschneidungen), Lader schreiben, der deren Labels einliest.
 - Synthetische Daten sind „sauber“. Mit echten Industrieteilen testen, um den Domain Gap zu sehen.
-- Keine Instanzsegmentierung. Nächster Schritt nach AAGNet: paarweise Affinität zwischen Flächen vorhersagen.
+- Instanzsegmentierung ist umgesetzt (siehe Entwicklungsverlauf). Etwa die Hälfte der verbleibenden Instanzfehler ist semantisch (Tasche ↔ Cutout ↔ Sackloch), der nächste Hebel ist eher die Klassifikation.
 - Keine UV-Grid-Geometrie. Ein kleines CNN auf UV-Samples pro Fläche (UV-Net) wäre die naheliegende Erweiterung.
 - Feature-Parameter (Durchmesser, Tiefe) aus den gruppierten Flächen ableiten.
+
+## Entwicklungsverlauf (Schritt für Schritt)
+
+Ausgangspunkt war der Prototyp für semantische Segmentierung auf MFCAD-artigen Quadern (6 Klassen, 99.8 % Face-Accuracy). Danach:
+
+1. **Generator auf die Zieldomäne umgestellt.** 85 % der Teile sind jetzt Platten: Länge und Breite 100–2000 mm, Dicke aus Standardstärken 6–50 mm (Mittel ~19 mm). Die Aussenkontur bekommt Ausklinkungen und verrundete oder abgeschrägte Ecken (gelabelt als stock). Neue Klassen **cutout** (Durchbrüche in Taschenformen: Rechteck, Kreis, Langloch, Ellipse, Polygon, L, U, frei) und **chamfer** (schräge Fläche an einer Konturkante, 10–60°, volle oder Teilhöhe; auch Rundungen horizontaler Kanten). Nuten teils mit geneigten Flanken oder schräg in der Draufsicht, Sacklöcher teils in den Schmalflächen. Die Labels wurden visuell und mit einem Normalen-Test über 255 Platten geprüft, die Demo ist eine Platte mit allen Klassen. Ergebnis: 98.6 % Face-Accuracy, mIoU 96.5 %.
+2. **GUI an 8 Klassen angepasst.**
+3. **Instanzsegmentierung eingeführt.** Eine Instanz ist eine Bearbeitung (ein Werkzeugkörper), auch wenn ihre Flächen nicht zusammenhängen. Das trifft auf ~8.5 % der Instanzen zu, z. B. eine Nut, die ein Cutout durchtrennt. Das Modell sagt für jedes Flächenpaar „gleiche Instanz“ vorher. Weil die Knotenattribute lageunabhängig sind, sähen zwei gleiche Bohrungen sonst identisch aus. Deshalb bekommt der Paar-Kopf lageunabhängige Paarmerkmale: Schwerpunktabstand und Hop-Distanz im Graphen. Gradient Clipping beseitigt einen Einbruch im Training. Ergebnis: Instanz-F1 91.0 %, Recall getrennter Instanzen 65.1 %.
+4. **Koplanarität als Paarmerkmal.** Getrennte Stücke einer Nut, Fase oder eines Falzes liegen in derselben Ebene. Neue Merkmale: Parallelität der Flächen und Versatz zur Ebene bzw. Achse der anderen Fläche. Ergebnis: F1 92.5 %, getrennte 73.3 %.
+5. **Werkzeuge zur Fehleranalyse.** `find_cases.py` exportiert Teile mit Instanzfehlern. Die GUI färbt im Modus „Instanz“ jede Instanz einzeln ein und zeigt beim Klick, ob eine Instanz exakt erkannt, verschmolzen oder zerteilt ist.
+6. **GUI überarbeitet.** Die Ansichten wachsen mit dem Fenster. Der Detailbereich bricht lange Zeilen um, statt sie abzuschneiden. Unter Windows mit Skalierung zeichnet die GUI scharf (DPI-Unterstützung).
+7. **Rendering beschleunigt.** Der Rasterizer arbeitet vektorisiert über Scanline-Spans statt mit einer Schleife über die Dreiecke: pixelgleich, 3–15× schneller. Eingefärbt wird mit PIL. Drehen in der GUI bei 1300 px: 362 → 200 ms.
+8. **Verschmolzene Instanzen analysiert und behoben.** Trainingsbeispiele mit mehreren gleichklassigen Instanzen gibt es genug (2328 von 3200 Teilen). Aber 64 von 66 verschmolzenen Paaren hatten keine gemeinsame Ebene, wären also geometrisch trennbar. Drei Massnahmen:
+   - **Average Linkage statt Union-Find** beim Gruppieren: Ein einzelnes falsches Flächenpaar verschmilzt keine Instanzen mehr. Ergebnis: F1 94.5 %, ohne neues Training.
+   - **Bodenversatz als Paarmerkmal:** Wände einer Tasche teilen den Boden, Wände zweier Taschen unterschiedlicher Tiefe nicht. Ergebnis: F1 95.3 %.
+   - **Schwierige Paare stärker gewichten** (gleiche Klasse, andere Instanz). Verschmolzene gleichklassige Paare: 66 → 10. Ergebnis: F1 95.2 %, getrennte 84.3 %, Teile mit Instanzfehlern 92 → 59 von 400.
+
+Stand (`runs/instance.pt`): Face-Accuracy 98.8 %, mIoU 96.9 %, Instanz-F1 95.2 %. Etwa die Hälfte der verbleibenden Instanzfehler ist semantisch, also richtig gruppiert, aber falsch klassifiziert.
 
 ## Ergebnisse (Testsplit, 400 ungesehene Teile, 85 % Platten, 8 Klassen)
 
