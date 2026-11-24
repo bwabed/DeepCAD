@@ -34,7 +34,7 @@ attributes (:data:`PAIR_DIM`): centroid distance, hop distance in the AAG,
 and whether the two surfaces are parallel and coplanar (planes) or coaxial
 (cylinders/cones) - pieces of one groove that a cutout cut in two lie in the
 same planes.
-Instances are then formed with :func:`group_instances`.
+Instances are then formed with :func:`group_instances` (average linkage).
 """
 
 from __future__ import annotations
@@ -337,9 +337,12 @@ def group_instances(
     """Form the instances of one part from pairwise "same instance" probabilities.
 
     Faces predicted as stock (class 0) get no instance. All other faces are
-    merged (union-find) along pairs with probability above ``threshold``;
-    the connected components are the instances. Each instance gets the
-    majority class of its faces.
+    grouped by agglomerative clustering with *average linkage*: starting with
+    one cluster per face, the two clusters with the highest mean pair
+    probability are merged, as long as that mean exceeds ``threshold``. A
+    single wrong pair therefore no longer merges two instances (as it did
+    with union-find over all pairs above the threshold). Each instance gets
+    the majority class of its faces.
 
     Parameters
     ----------
@@ -359,25 +362,38 @@ def group_instances(
         Class of every instance.
     """
     n = len(pred)
-    parent = list(range(n))
-
-    def find(a: int) -> int:
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    for a, b, p in zip(pair_index[0], pair_index[1], pair_prob):
-        if p > threshold and pred[a] != 0 and pred[b] != 0:
-            parent[find(a)] = find(b)
     inst = np.full(n, -1, dtype=np.int64)
-    roots: dict[int, int] = {}
-    for f in range(n):
-        if pred[f] != 0:
-            inst[f] = roots.setdefault(find(f), len(roots))
+    faces = np.nonzero(pred != 0)[0]
+    if len(faces) == 0:
+        return inst, np.zeros(0, dtype=np.int64)
+    prob = np.zeros((n, n))
+    prob[pair_index[0], pair_index[1]] = pair_prob
+    prob = prob + prob.T
+    # total[a, b] = sum of pair probabilities between clusters a and b
+    total = prob[np.ix_(faces, faces)]
+    size = np.ones(len(faces))
+    members = [[int(f)] for f in faces]
+    alive = np.ones(len(faces), dtype=bool)
+    while alive.sum() > 1:
+        mean = total / np.outer(size, size)
+        mean[~alive, :] = -1.0
+        mean[:, ~alive] = -1.0
+        np.fill_diagonal(mean, -1.0)
+        a, b = np.unravel_index(np.argmax(mean), mean.shape)
+        if mean[a, b] <= threshold:
+            break
+        # merge b into a
+        total[a, :] += total[b, :]
+        total[:, a] += total[:, b]
+        total[b, :] = total[:, b] = 0.0
+        size[a] += size[b]
+        members[a] += members[b]
+        alive[b] = False
+    clusters = sorted((members[k] for k in np.nonzero(alive)[0]), key=min)
+    for k, c in enumerate(clusters):
+        inst[c] = k
     inst_cls = np.array(
-        [np.bincount(pred[inst == k]).argmax() for k in range(len(roots))],
-        dtype=np.int64,
+        [np.bincount(pred[c]).argmax() for c in clusters], dtype=np.int64
     )
     return inst, inst_cls
 
