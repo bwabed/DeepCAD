@@ -50,7 +50,7 @@ python train.py --drop_convexity --out runs/no_convexity.pt  # Graph ohne Kanten
 |---|---|---|
 | `aag/generate.py` | 85 % Platten (100–2000 mm, Standardstärken 6–50 mm, Ø ~19 mm) mit gefräster Aussenkontur, Kantenfasen/-rundungen und 1–8 Features; 15 % Quader wie bisher. Klassen: Durchgangsbohrung, Sackbohrung (auch in Schmalflächen), Tasche, Durchgangsnut (auch schräg), Falz/Absatz, Durchbruch (Cutout), Fase. Label pro Fläche über Abstandstest zum Werkzeugkörper. | Phase 7 |
 | `aag/graph.py` | AAG: Knoten = Flächen, Kanten = gemeinsame B-Rep-Kanten. Konvexität aus Normalen und orientierter Kantentangente. | Phase 1–3 |
-| `aag/model.py` | Edge-conditioned Message Passing (Konvexität in jeder Message), Residual + LayerNorm, globaler Readout. Batching wie in PyG. | Phase 4–5 |
+| `aag/model.py` | Edge-conditioned Message Passing (Konvexität in jeder Message), Residual + LayerNorm, globaler Readout. Batching wie in PyG. Grafische Übersicht: [docs/architektur.html](docs/architektur.html). | Phase 4–5 |
 | `train.py` | Split nach Bauteil 80/10/10, gewichtete Cross-Entropy, Face-Accuracy, mIoU, Anteil fehlerfreier Teile. | Phase 8 |
 | `predict.py` | Inferenz auf beliebiger STEP-Datei, eingefärbte Darstellung. | Phase 9 |
 
