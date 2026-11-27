@@ -59,6 +59,7 @@ if (
 #: whether that offset is defined (both planes or both cylinders/cones), log of
 #: the "floor offset" and a flag whether it is defined (see pair_attributes).
 PAIR_DIM = 9
+INSTANCE_THRESHOLD = 0.7  # grouping threshold, see group_instances
 #: Index of the "concave" entry in the edge convexity one-hot (aag.graph.CONCAVE).
 CONCAVE_ATTR = 1
 #: Normals with |n_i . n_j| above this count as parallel.
@@ -386,7 +387,8 @@ def group_instances(
     pred: np.ndarray,
     pair_index: np.ndarray,
     pair_prob: np.ndarray,
-    threshold: float = 0.5,
+    threshold: float = INSTANCE_THRESHOLD,
+    edge_index: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Form the instances of one part from pairwise "same instance" probabilities.
 
@@ -395,8 +397,11 @@ def group_instances(
     one cluster per face, the two clusters with the highest mean pair
     probability are merged, as long as that mean exceeds ``threshold``. A
     single wrong pair therefore no longer merges two instances (as it did
-    with union-find over all pairs above the threshold). Each instance gets
-    the majority class of its faces.
+    with union-find over all pairs above the threshold). With ``edge_index``
+    every cluster is then split into its connected parts in the AAG, since
+    an instance is one *connected* machining operation; this removes merges
+    of instances that do not touch. Each instance gets the majority class of
+    its faces.
 
     Parameters
     ----------
@@ -406,7 +411,12 @@ def group_instances(
         Face pairs of this part (local indices).
     pair_prob : ndarray of float, shape (n_pairs,)
         Probability "same instance" per pair.
-    threshold : float, default 0.5
+    threshold : float, default INSTANCE_THRESHOLD (0.7)
+        Mean pair probability above which two clusters are merged. Above
+        0.5 because pos_weight in training shifts the probabilities upward;
+        a higher value keeps instances apart rather than merging them.
+    edge_index : ndarray of int, shape (2, n_edges), optional
+        AAG edges of this part; if given, clusters are split into connected parts.
 
     Returns
     -------
@@ -443,13 +453,39 @@ def group_instances(
         size[a] += size[b]
         members[a] += members[b]
         alive[b] = False
-    clusters = sorted((members[k] for k in np.nonzero(alive)[0]), key=min)
+    clusters = [members[k] for k in np.nonzero(alive)[0]]
+    if edge_index is not None:
+        clusters = _connected_parts(clusters, edge_index, n)
+    clusters = sorted(clusters, key=min)
     for k, c in enumerate(clusters):
         inst[c] = k
     inst_cls = np.array(
         [np.bincount(pred[c]).argmax() for c in clusters], dtype=np.int64
     )
     return inst, inst_cls
+
+
+def _connected_parts(clusters: list[list[int]], edge_index: np.ndarray, n: int) -> list[list[int]]:
+    """Split every face cluster into its connected components in the AAG."""
+    label = np.full(n, -1, dtype=np.int64)
+    for k, c in enumerate(clusters):
+        label[c] = k
+    parent = np.arange(n)
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for a, b in edge_index.T:
+        if label[a] >= 0 and label[a] == label[b]:
+            parent[find(a)] = find(b)
+    parts: dict[int, list[int]] = {}
+    for c in clusters:
+        for f in c:
+            parts.setdefault(find(f), []).append(f)
+    return list(parts.values())
 
 
 def collate(graphs: Sequence[AAG]) -> dict[str, Tensor]:

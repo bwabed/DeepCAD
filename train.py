@@ -25,8 +25,9 @@ average-linkage clustering (``aag.model.group_instances``). Instance metrics:
 
 * inst P/R/F1     - a predicted instance is correct if its face set *and*
                     class exactly match a ground-truth instance,
-* split recall    - recall on ground-truth instances whose faces are not
-                    connected in the AAG (e.g. a groove cut in two by a cutout),
+* merged / split  - predicted instances containing faces of several true
+                    instances, and true instances spread over several
+                    predicted ones (counts; merging is the costlier error),
 * pair F1         - "same instance" decision on feature/feature face pairs.
 """
 
@@ -71,22 +72,6 @@ def load(files: Sequence[str], drop_convexity: bool = False) -> list[AAG]:
     return graphs
 
 
-def _components(nodes: np.ndarray, edge_index: np.ndarray) -> int:
-    """Number of connected components of the AAG restricted to ``nodes``."""
-    node_set = set(nodes.tolist())
-    parent = {v: v for v in node_set}
-
-    def find(a: int) -> int:
-        while parent[a] != a:
-            a = parent[a]
-        return a
-
-    for a, b in edge_index.T:
-        if a in node_set and b in node_set:
-            parent[find(a)] = find(b)
-    return len({find(v) for v in node_set})
-
-
 def instance_counts(
     y: np.ndarray,
     inst: np.ndarray,
@@ -99,21 +84,25 @@ def instance_counts(
     Returns
     -------
     ndarray of int, shape (5,)
-        ``[n_pred, n_true, n_correct, n_true_split, n_correct_split]``.
+        ``[n_pred, n_true, n_correct, n_merged, n_split]``: ``n_merged``
+        predicted instances contain faces of several true instances,
+        ``n_split`` true instances are spread over several predicted ones
+        (only faces that are features in both are considered).
     """
     truth = {}
     for k in range(inst.max() + 1):
         faces = np.where(inst == k)[0]
         if len(faces):
-            truth[frozenset(faces.tolist())] = (int(y[faces[0]]), _components(faces, edge_index) > 1)
-    correct = correct_split = 0
+            truth[frozenset(faces.tolist())] = int(y[faces[0]])
+    correct = 0
     for k in range(len(pred_cls)):
         key = frozenset(np.where(pred_inst == k)[0].tolist())
-        if key in truth and truth[key][0] == pred_cls[k]:
+        if truth.get(key, -1) == pred_cls[k]:
             correct += 1
-            correct_split += truth[key][1]
-    n_split = sum(split for _, split in truth.values())
-    return np.array([len(pred_cls), len(truth), correct, n_split, correct_split])
+    both = (inst >= 0) & (pred_inst >= 0)
+    merged = sum(len(set(inst[both & (pred_inst == k)])) > 1 for k in set(pred_inst[both]))
+    split = sum(len(set(pred_inst[both & (inst == k)])) > 1 for k in set(inst[both]))
+    return np.array([len(pred_cls), len(truth), correct, merged, split])
 
 
 @torch.no_grad()
@@ -135,7 +124,7 @@ def evaluate(model: AAGNetLite, graphs: Sequence[AAG], bs: int = 64) -> dict[str
         ``face_acc`` (float), ``miou`` (float), ``part_acc`` (float),
         ``iou`` (class name -> IoU) and ``confusion`` (nested list, rows =
         truth, columns = prediction). With instance head additionally
-        ``inst_precision``, ``inst_recall``, ``inst_f1``, ``split_recall``
+        ``inst_precision``, ``inst_recall``, ``inst_f1``, ``merged``, ``split``
         and ``pair_f1``.
     """
     model.eval()
@@ -167,7 +156,8 @@ def evaluate(model: AAGNetLite, graphs: Sequence[AAG], bs: int = 64) -> dict[str
                 n = len(g["x"])
                 sel = pair_graph == k
                 p_inst, p_cls = group_instances(
-                    pred_np[offset : offset + n], pidx[:, sel] - offset, prob[sel]
+                    pred_np[offset : offset + n], pidx[:, sel] - offset, prob[sel],
+                    edge_index=g["edge_index"],
                 )
                 inst_counts += instance_counts(g["y"], g["inst"], g["edge_index"], p_inst, p_cls)
                 offset += n
@@ -188,13 +178,14 @@ def evaluate(model: AAGNetLite, graphs: Sequence[AAG], bs: int = 64) -> dict[str
         confusion=conf.tolist(),
     )
     if with_inst:
-        n_pred, n_true, n_ok, n_split, n_split_ok = inst_counts
+        n_pred, n_true, n_ok, n_merged, n_split = inst_counts
         p, r = n_ok / max(n_pred, 1), n_ok / max(n_true, 1)
         out.update(
             inst_precision=float(p),
             inst_recall=float(r),
             inst_f1=float(2 * p * r / max(p + r, 1e-9)),
-            split_recall=float(n_split_ok / max(n_split, 1)),
+            merged=int(n_merged),
+            split=int(n_split),
             pair_f1=float(2 * pair_tp / max(2 * pair_tp + pair_fp + pair_fn, 1)),
         )
     return out
@@ -241,9 +232,12 @@ def main() -> None:
         help="loss weight of hard negative pairs (same class, different instance)",
     )
     ap.add_argument("--out", default="model.pt", help="checkpoint path")
+    ap.add_argument(
+        "--seed", type=int, default=0, help="seed for weights and batch order (the split stays fixed)"
+    )
     args = ap.parse_args()
-    torch.manual_seed(0)
-    random.seed(0)
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
 
     # ---- Split by part (deterministic)
     files = sorted(glob.glob(f"{args.data}/graphs/*.npz"))
@@ -337,7 +331,7 @@ def main() -> None:
                 args.out,
             )
         inst_msg = (
-            f" inst F1 {m['inst_f1']:.3f} split R {m['split_recall']:.3f} pair F1 {m['pair_f1']:.3f}"
+            f" inst F1 {m['inst_f1']:.3f} merged {m['merged']} split {m['split']} pair F1 {m['pair_f1']:.3f}"
             if use_inst
             else ""
         )

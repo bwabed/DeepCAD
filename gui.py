@@ -576,7 +576,8 @@ class App:
                     model.pair_logits(feat, b["pair_index"], b["pair_attr"])
                 ).numpy()
                 self.inst, self.inst_cls = group_instances(
-                    self.pred, b["pair_index"].numpy(), pair_prob
+                    self.pred, b["pair_index"].numpy(), pair_prob,
+                    edge_index=self.g["edge_index"],
                 )
         t_inf = time.time() - t0
         for i, v in enumerate(self.count_vars):

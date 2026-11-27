@@ -92,7 +92,8 @@ def main() -> None:
             )
             prob = torch.sigmoid(model.pair_logits(feat, b["pair_index"], b["pair_attr"]))
             pred_inst, pred_cls = group_instances(
-                logits.argmax(-1).numpy(), b["pair_index"].numpy(), prob.numpy()
+                logits.argmax(-1).numpy(), b["pair_index"].numpy(), prob.numpy(),
+                edge_index=g["edge_index"],
             )
             errs = instance_errors(g["y"], g["inst"], pred_inst, pred_cls)
             totals.update(errs)

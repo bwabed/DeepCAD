@@ -30,7 +30,7 @@ from OCP.TopoDS import TopoDS_Face, TopoDS_Shape
 
 from aag.generate import CLASSES, mesh_shape
 from aag.graph import EDGE_DIM, NODE_DIM, build_aag
-from aag.model import AAGNetLite, collate, group_instances
+from aag.model import INSTANCE_THRESHOLD, AAGNetLite, collate, group_instances
 
 # One color per entry of CLASSES (stock = grey).
 COLORS: list[str] = [
@@ -131,7 +131,7 @@ def predict(
 
 
 def predict_instances(
-    shape: TopoDS_Shape, model_path: str, threshold: float = 0.5
+    shape: TopoDS_Shape, model_path: str, threshold: float = INSTANCE_THRESHOLD
 ) -> tuple[list[TopoDS_Face], NDArray[np.float32], NDArray[np.int64], NDArray[np.int64]]:
     """Classify every face and group the faces into feature instances.
 
@@ -141,8 +141,8 @@ def predict_instances(
         The part.
     model_path : str
         Checkpoint with instance head (``train.py`` on data with ``inst``).
-    threshold : float, default 0.5
-        Pair probability above which two faces are merged.
+    threshold : float, default INSTANCE_THRESHOLD (0.7)
+        Mean pair probability above which two clusters are merged.
 
     Returns
     -------
@@ -172,7 +172,8 @@ def predict_instances(
         pair_prob = torch.sigmoid(model.pair_logits(feat, b["pair_index"], b["pair_attr"]))
     prob = logits.softmax(-1).numpy()
     inst, inst_cls = group_instances(
-        prob.argmax(-1), b["pair_index"].numpy(), pair_prob.numpy(), threshold
+        prob.argmax(-1), b["pair_index"].numpy(), pair_prob.numpy(), threshold,
+        edge_index=graph["edge_index"],
     )
     return graph["faces"], prob, inst, inst_cls
 
