@@ -85,7 +85,13 @@ Ausgangspunkt war der Prototyp für semantische Segmentierung auf MFCAD-artigen 
    - **Bodenversatz als Paarmerkmal:** Wände einer Tasche teilen den Boden, Wände zweier Taschen unterschiedlicher Tiefe nicht. Ergebnis: F1 95.3 %.
    - **Schwierige Paare stärker gewichten** (gleiche Klasse, andere Instanz). Verschmolzene gleichklassige Paare: 66 → 10. Ergebnis: F1 95.2 %, getrennte 84.3 %, Teile mit Instanzfehlern 92 → 59 von 400.
 
-Stand (`runs/instance.pt`): Face-Accuracy 98.8 %, mIoU 96.9 %, Instanz-F1 95.2 %. Etwa die Hälfte der verbleibenden Instanzfehler ist semantisch, also richtig gruppiert, aber falsch klassifiziert.
+9. **Vorsichtiger gruppieren, Instanzen nur zusammenhängend.** In der Praxis ist eine verschmolzene Instanz schlimmer als eine zerteilte.
+   - **Threshold 0.5 → 0.7:** `pos_weight` im Training verschiebt die Paarwahrscheinlichkeiten nach oben; 0.5 entsprach nur etwa 26 % echter Wahrscheinlichkeit. Verschmolzene Instanzen 14 → 11, zerteilte 22 → 35. Über 0.8 sinken die Verschmelzungen kaum noch, die Zerteilungen explodieren.
+   - **Neue Definition:** Eine Instanz ist eine *zusammenhängende* Bearbeitung. Eine Fase, die eine Ausklinkung unterbricht, sind jetzt zwei Instanzen. Grund: Die übrigen Verschmelzungen betrafen fast nur Instanzen, die sich nicht berühren. Lokal sieht eine durch ein Cutout geteilte Tasche aus wie zwei gleich tiefe Taschen, die alte Definition war also mehrdeutig. `build_dataset.py` teilt die Instanz-Labels nach AAG-Komponenten auf (20 097 → 22 177 Instanzen).
+   - **Aufteilung beim Gruppieren:** `group_instances` zerlegt jede Gruppe in ihre zusammenhängenden Teile. Das ist unter der neuen Definition nie falsch.
+   - Ergebnis: verschmolzene Instanzen 14 → 3 von ~2200, Instanz-F1 95.4 %. Neu trainiert auf den neuen Labels (3 Seeds: F1 95.4 / 94.9 / 95.2 %, verschmolzen 3 / 1 / 5). Das alte Modell mit derselben Gruppierung ist gleich gut oder knapp besser (F1 95.7 %, `runs/instance_toolbody.pt`); der Gewinn kommt also aus Threshold und Aufteilung, nicht aus dem Neutraining.
+
+Stand (`runs/instance.pt`): Face-Accuracy 98.7 %, mIoU 96.7 %, Instanz-F1 95.4 % (P 94.7 / R 96.2), 3 verschmolzene und 26 zerteilte Instanzen auf 400 Testteilen. Etwa die Hälfte der verbleibenden Instanzfehler ist semantisch, also richtig gruppiert, aber falsch klassifiziert.
 
 ## Ergebnisse (Testsplit, 400 ungesehene Teile, 85 % Platten, 8 Klassen)
 

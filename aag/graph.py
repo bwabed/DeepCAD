@@ -429,3 +429,40 @@ def build_aag(shape: TopoDS_Shape) -> AAG:
         axis=axis,
         faces=faces,
     )
+
+
+def split_instances(inst: NDArray[np.int64], edge_index: NDArray[np.int64]) -> NDArray[np.int64]:
+    """Split every instance into its connected parts in the AAG.
+
+    One instance = one *connected* machining operation: a chamfer interrupted
+    by a notch or a slot cut in two by a cutout becomes two instances.
+
+    Parameters
+    ----------
+    inst : ndarray of int, shape (n_faces,)
+        Instance id per face (-1 = stock), e.g. one id per tool body.
+    edge_index : ndarray of int, shape (2, n_edges)
+        AAG edges.
+
+    Returns
+    -------
+    ndarray of int, shape (n_faces,)
+        New compact instance ids (numbered by smallest face index), -1 for stock.
+    """
+    parent = np.arange(len(inst))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for a, b in edge_index.T:
+        if inst[a] >= 0 and inst[a] == inst[b]:
+            parent[find(a)] = find(b)
+    out = np.full(len(inst), -1, dtype=np.int64)
+    ids: dict[int, int] = {}
+    for f in range(len(inst)):
+        if inst[f] >= 0:
+            out[f] = ids.setdefault(find(f), len(ids))
+    return out

@@ -20,7 +20,7 @@ from OCP.Interface import Interface_Static
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
 from aag.generate import make_part
-from aag.graph import build_aag
+from aag.graph import build_aag, split_instances
 
 
 def _work(job: tuple[int, str, bool]) -> int | None:
@@ -55,7 +55,8 @@ def _work(job: tuple[int, str, bool]) -> int | None:
             pos=g["pos"],
             axis=g["axis"],
             y=np.asarray(labels, dtype=np.int64),
-            inst=np.asarray(instances, dtype=np.int64),
+            # eine Instanz = eine zusammenhängende Bearbeitung
+            inst=split_instances(np.asarray(instances, dtype=np.int64), g["edge_index"]),
         )
         return seed
     except (

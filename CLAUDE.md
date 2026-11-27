@@ -25,14 +25,15 @@ Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, t
   - Konvexität: Tangente der Kante so orientiert wie in Fläche 1, `(n1 × n2) · t > 0` → konvex; Winkel < 2° → glatt. Verifiziert: Quader alle konvex, Taschenrand konvex, Taschenboden/-wände konkav.
 - `aag/model.py` – `AAGNetLite` in reinem PyTorch (kein PyG/DGL). Edge-conditioned Message Passing, 5 Layer, dim 96, Mean+Max-Aggregation, Residual + LayerNorm, globaler Mean-Readout an jeden Knoten angehängt. `collate()` batcht Graphen wie PyG.
   - Optionaler **Instanz-Kopf** (`instance_head=True`): Embedding `z` pro Fläche, Paar-MLP auf `[|z_i-z_j|, z_i*z_j, Paarmerkmale]` → Logit „gleiche Instanz“. Paarmerkmale (`pair_attributes`, lageinvariant, PAIR_DIM=9): Schwerpunktabstand, dessen log, Hop-Distanz im AAG (max. 8), benachbart, Parallelität |d_i·d_j|, Versatz zur Ebene/Achse der anderen Fläche (+ Flag), **Bodenversatz** (`floor_offset`: Bodenkandidaten = über konkave Kante angrenzende Ebenen + Fläche selbst; kleinster Abstand paralleler Kandidaten; Wände einer Tasche teilen den Boden → 0) (+ Flag). Nötig, weil gleiche Features an verschiedenen Orten sonst identische Embeddings haben. `collate()` liefert alle Paare i<j pro Graph. `group_instances()`: agglomeratives Clustering mit Average Linkage über Nicht-Stock-Flächen (zusammenlegen, solange mittlere Paarwahrscheinlichkeit > 0.5), Klasse per Mehrheitsentscheid. Vorher Union-Find über alle Paare > 0.5: ein einzelnes falsches Paar verschmolz ganze Instanzen (F1 92.5 → 94.5 % allein durch den Wechsel).
-  - Instanz = eine Bearbeitung (ein Werkzeugkörper), auch wenn ihre Flächen nicht verbunden sind (~8.5 % der Instanzen, v. a. Fase/Falz durch Ausklinkung unterbrochen, Nut durch Cutout getrennt).
+  - Instanz = eine **zusammenhängende** Bearbeitung: Werkzeugkörper-Labels werden in `build_dataset.py` mit `aag.graph.split_instances` nach AAG-Komponenten aufgeteilt (Fase durch Ausklinkung unterbrochen = zwei Instanzen). Früher zählten getrennte Stücke als eine Instanz (~8.5 %); das war lokal mehrdeutig (geteilte Tasche ↔ zwei gleich tiefe Taschen) und führte zu sicheren Verschmelzungen.
+  - `group_instances(..., threshold=INSTANCE_THRESHOLD=0.7, edge_index=...)`: Threshold 0.7 statt 0.5, weil `pos_weight` (~3) die Wahrscheinlichkeiten nach oben schiebt; mit `edge_index` wird jede Gruppe in zusammenhängende Teile zerlegt. Alle Aufrufer (train, predict, gui, find_cases) übergeben `edge_index`. Ziel: lieber zerteilen als verschmelzen.
 - `build_dataset.py` – erzeugt N Teile parallel nach `data/graphs/*.npz` (x, edge_index, edge_attr, pos = Flächenschwerpunkt/√Gesamtfläche, y, inst = Instanz-ID oder -1), jedes 50. Teil zusätzlich als STEP nach `data/step/`.
-- `train.py` – Split nach Bauteil 80/10/10 (Seed 0), gewichtete CE (√ inverse Häufigkeit), AdamW + OneCycle. Metriken: Face-Accuracy, mIoU, Anteil fehlerfreier Teile. Flags `--no_graph`, `--drop_convexity` für Ablationen. Mit Instanz-Labels zusätzlich BCE auf Paaren von Feature-Flächen (`--lambda_inst`, pos_weight = neg/pos; schwierige Negative = gleiche Klasse, andere Instanz, mit `--hard_weight` 5 gewichtet), abschaltbar mit `--no_instance`; Metriken Instanz-P/R/F1 (exakte Flächenmenge + Klasse), Recall getrennter Instanzen, Paar-F1. Gradient Clipping 1.0 (behebt den Loss-Einbruch).
+- `train.py` – Split nach Bauteil 80/10/10 (Seed 0), gewichtete CE (√ inverse Häufigkeit), AdamW + OneCycle. Metriken: Face-Accuracy, mIoU, Anteil fehlerfreier Teile. Flags `--no_graph`, `--drop_convexity` für Ablationen. Mit Instanz-Labels zusätzlich BCE auf Paaren von Feature-Flächen (`--lambda_inst`, pos_weight = neg/pos; schwierige Negative = gleiche Klasse, andere Instanz, mit `--hard_weight` 5 gewichtet), abschaltbar mit `--no_instance`; Metriken Instanz-P/R/F1 (exakte Flächenmenge + Klasse), Anzahl verschmolzener und zerteilter Instanzen, Paar-F1. `--seed` für Gewichte/Batch-Reihenfolge (Split bleibt fest). Gradient Clipping 1.0 (behebt den Loss-Einbruch).
 - `predict.py` – STEP laden, Vorhersage (`predict_instances()` mit Instanzen), Rendering mit eigenem kleinem Z-Buffer-Rasterizer (matplotlibs 3D-Tiefensortierung erzeugte Artefakte).
 - `gui.py` – Tk-GUI: Eingabe, Vorhersage, Ground Truth nebeneinander, drehbar, Klick zeigt Details. Farbmodus „Instanz“ (braucht Modell mit Instanz-Kopf) färbt Instanzen einzeln und hebt beim Klick die ganze Instanz hervor. Auswahlliste: `examples/`, `data/cases/`, `data/step/`.
 - `find_cases.py` – wertet ein Instanz-Modell auf dem Testsplit aus, zählt Fehlertypen (merged/split/class/other) und exportiert die schlechtesten Teile als STEP nach `data/cases/` (Labels findet die GUI über `data/graphs/`).
 - `demo.py` – handgebaute Platte (600×400×19) mit allen Klassen plus Konturbearbeitung, Vergleich Vorhersage vs. Ground Truth → `demo_prediction.png`.
-- `runs/` – trainierte Modelle (`full.pt`, `no_graph.pt`, `no_convexity.pt`: nur Semantik; `instance.pt`: mit Instanz-Kopf inkl. Koplanarität) plus Logs und Testmetriken. `data/` ist nicht enthalten, mit `build_dataset.py` neu erzeugen (~2 min).
+- `runs/` – trainierte Modelle (`full.pt`, `no_graph.pt`, `no_convexity.pt`: nur Semantik; `instance.pt`: mit Instanz-Kopf, trainiert auf zusammenhängenden Instanzen; `instance_toolbody.pt`: gleiches Modell auf alten Werkzeugkörper-Labels, zum Vergleich) plus Logs und Testmetriken. `data/` ist nicht enthalten, mit `build_dataset.py` neu erzeugen (~2 min).
 
 ## Ergebnisse (Platten-Generator, 8 Klassen; 4000 Teile, 400 im Test)
 
@@ -53,7 +54,17 @@ Instanzsegmentierung (Testsplit, 400 Teile):
 | + Koplanarität, Union-Find | 92.5 % | 93.8 / 91.1 | 73.3 % | 92 | 96.9 % |
 | gleiches Modell, Average Linkage | 94.5 % | 94.7 / 94.2 | 81.4 % | – | 96.9 % |
 | + Bodenversatz | 95.3 % | 95.3 / 95.2 | 83.7 % | 58 | 97.1 % |
-| + schwierige Paare ×5 (`runs/instance.pt`) | 95.2 % | 94.8 / 95.6 | 84.3 % | 59 | 96.9 % |
+| + schwierige Paare ×5 | 95.2 % | 94.8 / 95.6 | 84.3 % | 59 | 96.9 % |
+
+Danach Definition geändert (Instanz = zusammenhängend, s. o.), Threshold 0.7 + Aufteilung in Komponenten. Neue Labels, daher nicht direkt mit oben vergleichbar:
+
+| Variante (neue Labels, 400 Testteile) | Instanz-F1 | P / R | verschmolzen | zerteilt | mIoU |
+|---|---|---|---|---|---|
+| altes Modell, Threshold 0.5, ohne Aufteilung | 95.2 %* | | 14 | 22 | 96.9 % |
+| altes Modell + Threshold 0.7 + Aufteilung (`instance_toolbody.pt`) | 95.7 % | 95.1 / 96.4 | 3 | 20 | 96.9 % |
+| neu trainiert + Threshold 0.7 + Aufteilung (`runs/instance.pt`) | 95.4 % | 94.7 / 96.2 | 3 | 26 | 96.7 % |
+
+\* auf alten Labels. Neutraining Seeds 0/1/2: F1 95.4 / 94.9 / 95.2 %, verschmolzen 3 / 1 / 5 → der Gewinn kommt aus Threshold + Aufteilung, nicht aus den neuen Labels. Über Threshold 0.8 sinken Verschmelzungen kaum, Zerteilungen steigen stark.
 
 Verschmolzene gleichklassige Paare (mit wahren Klassen gruppiert): 66 → 20 (Bodenversatz) → 10 (schwierige Paare), dafür mehr zerteilte Instanzen. Rest v. a. sich nicht berührende Fasen/Cutouts. Etwa die Hälfte der verbleibenden Instanzfehler ist jetzt semantisch (Tasche ↔ Cutout ↔ Sackloch, Teilflächen als stock) → nächster Hebel eher Klassifikation. Trainingsdaten haben genug gleichklassige Instanzpaare (2328/3200 Teile, 875 mit sich berührenden). Rein semantisch mit Clipping: 98.9 % / mIoU 97.2 %.
 
