@@ -1,0 +1,55 @@
+run folder runs\20261201-211431_layers9
+command: train.py --name layers9 --seed 0 --layers 9
+instance head on, pos_weight 3.23
+train/val/test = 3200/400/400 parts, params = 692,921
+ep  0 loss 2.4769 val loss 1.7474 acc 0.8341 mIoU 0.6745 parts 100% 0.107 inst F1 0.068 PQ 0.139 merged 0 split 1534 (16s) *
+ep  1 loss 1.4596 val loss 1.0531 acc 0.9240 mIoU 0.8362 parts 100% 0.330 inst F1 0.196 PQ 0.256 merged 15 split 1307 (16s) *
+ep  2 loss 0.8511 val loss 0.6001 acc 0.9451 mIoU 0.8754 parts 100% 0.448 inst F1 0.658 PQ 0.704 merged 9 split 369 (16s) *
+ep  3 loss 0.6043 val loss 0.3733 acc 0.9655 mIoU 0.9208 parts 100% 0.595 inst F1 0.767 PQ 0.799 merged 11 split 244 (17s) *
+ep  4 loss 0.5282 val loss 0.4317 acc 0.9610 mIoU 0.9202 parts 100% 0.695 inst F1 0.814 PQ 0.839 merged 15 split 182 (16s) *
+ep  5 loss 0.4177 val loss 0.3910 acc 0.9615 mIoU 0.8998 parts 100% 0.573 inst F1 0.725 PQ 0.760 merged 4 split 281 (17s)
+ep  6 loss 0.3553 val loss 0.3132 acc 0.9319 mIoU 0.9001 parts 100% 0.525 inst F1 0.873 PQ 0.891 merged 18 split 44 (16s) *
+ep  7 loss 0.3603 val loss 0.2686 acc 0.9687 mIoU 0.9170 parts 100% 0.618 inst F1 0.862 PQ 0.870 merged 7 split 86 (16s) *
+ep  8 loss 0.2906 val loss 0.2474 acc 0.9731 mIoU 0.9404 parts 100% 0.757 inst F1 0.903 PQ 0.914 merged 6 split 65 (16s) *
+ep  9 loss 0.2756 val loss 0.2060 acc 0.9816 mIoU 0.9532 parts 100% 0.760 inst F1 0.902 PQ 0.919 merged 7 split 76 (16s) *
+ep 10 loss 0.2301 val loss 0.1764 acc 0.9814 mIoU 0.9522 parts 100% 0.772 inst F1 0.911 PQ 0.925 merged 0 split 69 (15s) *
+ep 11 loss 0.2047 val loss 0.1631 acc 0.9846 mIoU 0.9618 parts 100% 0.820 inst F1 0.912 PQ 0.913 merged 1 split 71 (16s) *
+ep 12 loss 0.1910 val loss 0.2031 acc 0.9852 mIoU 0.9583 parts 100% 0.810 inst F1 0.918 PQ 0.928 merged 4 split 61 (16s) *
+ep 13 loss 0.1706 val loss 0.1600 acc 0.9878 mIoU 0.9670 parts 100% 0.833 inst F1 0.903 PQ 0.912 merged 1 split 86 (16s)
+ep 14 loss 0.1559 val loss 0.1713 acc 0.9862 mIoU 0.9613 parts 100% 0.825 inst F1 0.925 PQ 0.933 merged 4 split 51 (16s) *
+ep 15 loss 0.1413 val loss 0.1281 acc 0.9877 mIoU 0.9649 parts 100% 0.835 inst F1 0.927 PQ 0.939 merged 2 split 59 (16s) *
+ep 16 loss 0.1311 val loss 0.1274 acc 0.9861 mIoU 0.9666 parts 100% 0.828 inst F1 0.947 PQ 0.953 merged 2 split 32 (16s) *
+ep 17 loss 0.1161 val loss 0.1055 acc 0.9898 mIoU 0.9676 parts 100% 0.860 inst F1 0.949 PQ 0.953 merged 0 split 35 (16s) *
+ep 18 loss 0.1030 val loss 0.1117 acc 0.9896 mIoU 0.9705 parts 100% 0.858 inst F1 0.958 PQ 0.960 merged 5 split 19 (16s) *
+ep 19 loss 0.0909 val loss 0.1232 acc 0.9896 mIoU 0.9719 parts 100% 0.868 inst F1 0.960 PQ 0.964 merged 1 split 22 (16s) *
+ep 20 loss 0.0832 val loss 0.0990 acc 0.9921 mIoU 0.9744 parts 100% 0.882 inst F1 0.949 PQ 0.957 merged 2 split 37 (16s)
+ep 21 loss 0.0691 val loss 0.1033 acc 0.9904 mIoU 0.9719 parts 100% 0.873 inst F1 0.958 PQ 0.962 merged 4 split 22 (16s)
+ep 22 loss 0.0622 val loss 0.1158 acc 0.9892 mIoU 0.9728 parts 100% 0.863 inst F1 0.964 PQ 0.967 merged 1 split 17 (16s) *
+ep 23 loss 0.0507 val loss 0.1153 acc 0.9906 mIoU 0.9723 parts 100% 0.865 inst F1 0.956 PQ 0.959 merged 4 split 28 (17s)
+ep 24 loss 0.0482 val loss 0.1074 acc 0.9910 mIoU 0.9738 parts 100% 0.873 inst F1 0.965 PQ 0.967 merged 1 split 15 (16s) *
+ep 25 loss 0.0383 val loss 0.1106 acc 0.9916 mIoU 0.9736 parts 100% 0.877 inst F1 0.965 PQ 0.967 merged 2 split 15 (16s)
+ep 26 loss 0.0353 val loss 0.1006 acc 0.9929 mIoU 0.9787 parts 100% 0.895 inst F1 0.966 PQ 0.969 merged 2 split 18 (16s) *
+ep 27 loss 0.0327 val loss 0.1075 acc 0.9929 mIoU 0.9793 parts 100% 0.892 inst F1 0.967 PQ 0.970 merged 1 split 18 (16s) *
+ep 28 loss 0.0307 val loss 0.1111 acc 0.9921 mIoU 0.9782 parts 100% 0.887 inst F1 0.966 PQ 0.968 merged 1 split 19 (16s)
+ep 29 loss 0.0300 val loss 0.1110 acc 0.9921 mIoU 0.9781 parts 100% 0.885 inst F1 0.966 PQ 0.968 merged 1 split 19 (16s)
+TEST (best epoch 27):
+{
+ "n_parts": 400.0,
+ "face_acc": 0.9872775522947237,
+ "miou": 0.9674372905675945,
+ "macro_f1": 0.9834082268135238,
+ "part_acc": 0.865,
+ "ece": 0.007437492490205548,
+ "inst_precision": 0.9596954769368562,
+ "inst_recall": 0.9648806843764071,
+ "inst_f1": 0.9622810956443646,
+ "pq": 0.9653830935749658,
+ "sq": 0.9985494629837508,
+ "rq": 0.9667533639371324,
+ "merged": 3.0,
+ "split": 16.0,
+ "part_inst_acc": 0.85,
+ "pair_f1": 0.9845465237846315,
+ "ms_per_part": 6.907455750042573
+}
+done, results in runs\20261201-211431_layers9

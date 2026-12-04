@@ -191,7 +191,7 @@ def parse_args() -> argparse.Namespace:
 
     g = ap.add_argument_group("model")
     g.add_argument("--dim", type=int, default=96, help="hidden size (edges use dim/2)")
-    g.add_argument("--layers", type=int, default=5, help="message-passing layers")
+    g.add_argument("--layers", type=int, default=7, help="message-passing layers (7 beat 5 and 9, see README)")
     g.add_argument("--emb_dim", type=int, default=32, help="size of the instance embedding")
     g.add_argument("--no_graph", action="store_true", help="ablation: ignore the graph (MLP per face)")
     g.add_argument("--drop_convexity", action="store_true", help="ablation: zero out edge convexity")

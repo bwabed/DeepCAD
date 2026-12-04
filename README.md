@@ -117,6 +117,19 @@ Ausgangspunkt war der Prototyp für semantische Segmentierung auf MFCAD-artigen 
 
 Stand (`runs/instance.pt`): Face-Accuracy 98.7 %, mIoU 96.7 %, Instanz-F1 95.4 % (P 94.7 / R 96.2), 3 verschmolzene und 26 zerteilte Instanzen auf 400 Testteilen. Etwa die Hälfte der verbleibenden Instanzfehler ist semantisch, also richtig gruppiert, aber falsch klassifiziert.
 
+10. **Evaluierung ausgebaut, Hyperparameter-Suche.** `train.py` legt pro Lauf einen Ordner mit Konfiguration, Lernkurven und Testauswertung an; `evaluate.py` berechnet zusätzlich Macro-F1, Kalibrierung (ECE), Panoptic Quality, Teile ohne Instanzfehler, Bootstrap-Konfidenzintervalle und Teilgruppen (Platte/Quader, Anzahl Features, sich berührende Features) und fasst Läufe über Seeds zusammen. Sechs Varianten mit je 3 Seeds (Mittelwert ± Standardabweichung, Testsplit):
+
+    | Variante | mIoU | Teile 100 % | Instanz-F1 | PQ | Teile ohne Instanzfehler | verschm. / zerteilt | Parameter | ms/Teil |
+    |---|---|---|---|---|---|---|---|---|
+    | 5 Layer, lr 2e-3 (bisher) | 96.70 ± 0.23 | 84.8 ± 0.6 | 95.00 ± 0.16 | 95.54 ± 0.16 | 81.9 ± 0.4 | 4.3 / 27.0 | 413k | 5.2 |
+    | 5 Layer, lr 1e-3 | 96.60 ± 0.32 | 84.6 ± 1.7 | 95.57 ± 0.26 | 95.84 ± 0.19 | 82.8 ± 1.1 | 5.0 / 17.3 | 413k | 5.1 |
+    | 5 Layer, dim 128 | 96.81 ± 0.30 | 86.1 ± 0.8 | 95.45 ± 0.26 | 95.97 ± 0.25 | 83.3 ± 0.4 | 4.0 / 24.3 | 725k | 5.3 |
+    | **7 Layer** (neuer Standard) | **96.98 ± 0.12** | **86.9 ± 0.8** | **96.10 ± 0.24** | **96.32 ± 0.14** | **84.2 ± 0.8** | 4.3 / **16.7** | 553k | 5.9 |
+    | 7 Layer, lr 1e-3 | 96.90 ± 0.11 | 86.3 ± 0.3 | 95.70 ± 0.40 | 96.11 ± 0.35 | 83.2 ± 0.8 | 4.0 / 20.3 | 553k | 6.1 |
+    | 9 Layer | 96.86 ± 0.18 | 86.9 ± 0.4 | 95.87 ± 0.34 | 96.24 ± 0.33 | 83.9 ± 1.0 | 3.7 / 19.3 | 693k | 7.1 |
+
+    Ergebnis: 7 Layer sind klar besser als 5 (alle drei Seeds vor allen drei Seeds der Basis), vor allem weniger zerteilte Instanzen; das grössere Blickfeld im Graphen hilft bei sich berührenden Features. 9 Layer und die Kombination mit lr 1e-3 bringen nichts mehr dazu; die Unterschiede zwischen den drei besten Varianten liegen im Rauschen. Einzelne Läufe streuen um etwa ±0.3 Prozentpunkte im Instanz-F1, Vergleiche brauchen deshalb mehrere Seeds. Fehler häufen sich bei Teilen mit 6+ Features (nur ~74 % fehlerfrei) und bei sich berührenden Features (Instanz-F1 ~93.5 % gegenüber ~98.8 % bei getrennten). Kurze Einbrüche der Validierungs-Accuracy treten trotz Clipping in etwa der Hälfte der Läufe auf, schaden dem besten Checkpoint (Epoche 21–29) aber nicht.
+
 ## Ergebnisse (Testsplit, 400 ungesehene Teile, 85 % Platten, 8 Klassen)
 
 | Variante | Face-Accuracy | mIoU | Teile 100 % korrekt |

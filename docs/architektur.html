@@ -165,10 +165,10 @@ svg .big { fill: var(--fg); font-size: 16px; font-weight: 600; }
         <rect class="box sh" x="116" y="234" width="260" height="80" rx="8"/>
         <rect class="box sh" x="108" y="242" width="260" height="80" rx="8"/>
         <rect class="box n" x="100" y="250" width="260" height="80" rx="8"/>
-        <text class="t" x="230" y="278" text-anchor="middle">EdgeConvLayer × 5</text>
+        <text class="t" x="230" y="278" text-anchor="middle">EdgeConvLayer × 7</text>
         <text class="s" x="230" y="298" text-anchor="middle">Nachricht → mean+max → Update</text>
         <text class="s" x="230" y="314" text-anchor="middle">Residual + LayerNorm</text>
-        <text class="s" x="704" y="362" text-anchor="end">5 Layer = Information aus bis zu 5 Kanten Abstand</text>
+        <text class="s" x="704" y="362" text-anchor="end">7 Layer = Information aus bis zu 7 Kanten Abstand</text>
 
         <!-- Readout -->
         <path class="ln n" d="M230 330 V402" marker-end="url(#an)"/>
@@ -278,7 +278,7 @@ svg .big { fill: var(--fg); font-size: 16px; font-weight: 600; }
     </div>
     <div class="formula">m_ij  = MLP_msg([h_i, h_j, e_ij])
 h_i  ← LayerNorm(h_i + MLP_upd([h_i, mean_j m_ij, max_j m_ij]))</div>
-    <p><strong>mean</strong> beschreibt die typische Nachbarschaft, <strong>max</strong> zeigt, ob irgendein Nachbar ein bestimmtes Merkmal hat. Der Residual-Pfad sorgt dafür, dass jeder Layer nur eine Korrektur addiert; das hält den Stapel aus 5 Layern stabil.</p>
+    <p><strong>mean</strong> beschreibt die typische Nachbarschaft, <strong>max</strong> zeigt, ob irgendein Nachbar ein bestimmtes Merkmal hat. Der Residual-Pfad sorgt dafür, dass jeder Layer nur eine Korrektur addiert; das hält den Stapel aus 7 Layern stabil.</p>
   </section>
 
   <section>
@@ -289,11 +289,11 @@ h_i  ← LayerNorm(h_i + MLP_upd([h_i, mean_j m_ij, max_j m_ij]))</div>
         <tbody>
           <tr><td>Knoten-Encoder</td><td>10 → 96 → 96</td><td class="num">10 560</td></tr>
           <tr><td>Kanten-Encoder</td><td>9 → 48 → 48</td><td class="num">2 928</td></tr>
-          <tr><td>5 × EdgeConvLayer</td><td>je MLP_msg + MLP_upd + LayerNorm</td><td class="num">350 400</td></tr>
+          <tr><td>7 × EdgeConvLayer</td><td>je MLP_msg + MLP_upd + LayerNorm</td><td class="num">490 560</td></tr>
           <tr><td>Klassifikationskopf</td><td>192 → 96 → 8</td><td class="num">19 496</td></tr>
           <tr><td>Instanz-Embedding</td><td>192 → 96 → 32</td><td class="num">21 824</td></tr>
           <tr><td>Paar-MLP</td><td>73 → 96 → 1</td><td class="num">7 393</td></tr>
-          <tr class="total"><td>Total</td><td>ohne / mit Instanz-Kopf</td><td class="num">383 384 / 412 601</td></tr>
+          <tr class="total"><td>Total</td><td>ohne / mit Instanz-Kopf</td><td class="num">523 544 / 552 761</td></tr>
         </tbody>
       </table>
     </div>

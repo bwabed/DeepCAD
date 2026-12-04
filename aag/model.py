@@ -162,7 +162,7 @@ class AAGNetLite(nn.Module):
         Number of output classes.
     dim : int, default 96
         Hidden size of the node embeddings; edges use ``dim // 2``.
-    layers : int, default 5
+    layers : int, default 7
         Number of message-passing layers (= receptive field in hops).
     use_graph : bool, default True
         If False, the graph is ignored and every face is classified from its
@@ -179,7 +179,7 @@ class AAGNetLite(nn.Module):
         edge_dim: int,
         n_classes: int,
         dim: int = 96,
-        layers: int = 5,
+        layers: int = 7,
         use_graph: bool = True,
         instance_head: bool = False,
         emb_dim: int = 32,

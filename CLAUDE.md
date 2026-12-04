@@ -23,7 +23,7 @@ Klassen (`aag/generate.py: CLASSES`): stock, through_hole, blind_hole, pocket, t
   - Knotenattribute (NODE_DIM=10, bewusst lageinvariant): Flächentyp one-hot (Ebene, Zylinder, Kegel, Kugel, Torus, sonst), log(Fläche/Gesamtfläche), Flächenanteil, Anzahl innerer Loops, Zylinderradius/√Gesamtfläche.
   - Kantenattribute (EDGE_DIM=9): konvex/konkav/glatt, Kurventyp (Linie, Kreis, sonst), log. Länge, cos/sin des Normalenwinkels.
   - Konvexität: Tangente der Kante so orientiert wie in Fläche 1, `(n1 × n2) · t > 0` → konvex; Winkel < 2° → glatt. Verifiziert: Quader alle konvex, Taschenrand konvex, Taschenboden/-wände konkav.
-- `aag/model.py` – `AAGNetLite` in reinem PyTorch (kein PyG/DGL). Edge-conditioned Message Passing, 5 Layer, dim 96, Mean+Max-Aggregation, Residual + LayerNorm, globaler Mean-Readout an jeden Knoten angehängt. `collate()` batcht Graphen wie PyG.
+- `aag/model.py` – `AAGNetLite` in reinem PyTorch (kein PyG/DGL). Edge-conditioned Message Passing, 7 Layer (Standard seit Hyperparameter-Suche; alte Checkpoints ohne `layers`-Eintrag haben 5), dim 96, Mean+Max-Aggregation, Residual + LayerNorm, globaler Mean-Readout an jeden Knoten angehängt. `collate()` batcht Graphen wie PyG.
   - Optionaler **Instanz-Kopf** (`instance_head=True`): Embedding `z` pro Fläche, Paar-MLP auf `[|z_i-z_j|, z_i*z_j, Paarmerkmale]` → Logit „gleiche Instanz“. Paarmerkmale (`pair_attributes`, lageinvariant, PAIR_DIM=9): Schwerpunktabstand, dessen log, Hop-Distanz im AAG (max. 8), benachbart, Parallelität |d_i·d_j|, Versatz zur Ebene/Achse der anderen Fläche (+ Flag), **Bodenversatz** (`floor_offset`: Bodenkandidaten = über konkave Kante angrenzende Ebenen + Fläche selbst; kleinster Abstand paralleler Kandidaten; Wände einer Tasche teilen den Boden → 0) (+ Flag). Nötig, weil gleiche Features an verschiedenen Orten sonst identische Embeddings haben. `collate()` liefert alle Paare i<j pro Graph. `group_instances()`: agglomeratives Clustering mit Average Linkage über Nicht-Stock-Flächen (zusammenlegen, solange mittlere Paarwahrscheinlichkeit > 0.5), Klasse per Mehrheitsentscheid. Vorher Union-Find über alle Paare > 0.5: ein einzelnes falsches Paar verschmolz ganze Instanzen (F1 92.5 → 94.5 % allein durch den Wechsel).
   - Instanz = eine **zusammenhängende** Bearbeitung: Werkzeugkörper-Labels werden in `build_dataset.py` mit `aag.graph.split_instances` nach AAG-Komponenten aufgeteilt (Fase durch Ausklinkung unterbrochen = zwei Instanzen). Früher zählten getrennte Stücke als eine Instanz (~8.5 %); das war lokal mehrdeutig (geteilte Tasche ↔ zwei gleich tiefe Taschen) und führte zu sicheren Verschmelzungen.
   - `group_instances(..., threshold=INSTANCE_THRESHOLD=0.7, edge_index=...)`: Threshold 0.7 statt 0.5, weil `pos_weight` (~3) die Wahrscheinlichkeiten nach oben schiebt; mit `edge_index` wird jede Gruppe in zusammenhängende Teile zerlegt. Alle Aufrufer (train, predict, gui, find_cases) übergeben `edge_index`. Ziel: lieber zerteilen als verschmelzen.
@@ -70,6 +70,19 @@ Danach Definition geändert (Instanz = zusammenhängend, s. o.), Threshold 0.7 +
 \* auf alten Labels. Neutraining Seeds 0/1/2: F1 95.4 / 94.9 / 95.2 %, verschmolzen 3 / 1 / 5 → der Gewinn kommt aus Threshold + Aufteilung, nicht aus den neuen Labels. Über Threshold 0.8 sinken Verschmelzungen kaum, Zerteilungen steigen stark.
 
 Verschmolzene gleichklassige Paare (mit wahren Klassen gruppiert): 66 → 20 (Bodenversatz) → 10 (schwierige Paare), dafür mehr zerteilte Instanzen. Rest v. a. sich nicht berührende Fasen/Cutouts. Etwa die Hälfte der verbleibenden Instanzfehler ist jetzt semantisch (Tasche ↔ Cutout ↔ Sackloch, Teilflächen als stock) → nächster Hebel eher Klassifikation. Trainingsdaten haben genug gleichklassige Instanzpaare (2328/3200 Teile, 875 mit sich berührenden). Rein semantisch mit Clipping: 98.9 % / mIoU 97.2 %.
+
+Hyperparameter-Suche mit neuer Evaluierung (je 3 Seeds, Testsplit, Mittel ± Std; Läufe in `runs/2026*`, Übersicht `runs/summary_grouped.csv`):
+
+| Variante | mIoU | Teile 100 % | Instanz-F1 | PQ | zerteilt |
+|---|---|---|---|---|---|
+| 5 Layer, lr 2e-3 | 96.70 ± 0.23 | 84.8 ± 0.6 | 95.00 ± 0.16 | 95.54 ± 0.16 | 27.0 |
+| 5 Layer, lr 1e-3 | 96.60 ± 0.32 | 84.6 ± 1.7 | 95.57 ± 0.26 | 95.84 ± 0.19 | 17.3 |
+| 5 Layer, dim 128 | 96.81 ± 0.30 | 86.1 ± 0.8 | 95.45 ± 0.26 | 95.97 ± 0.25 | 24.3 |
+| **7 Layer** (Standard) | 96.98 ± 0.12 | 86.9 ± 0.8 | 96.10 ± 0.24 | 96.32 ± 0.14 | 16.7 |
+| 7 Layer, lr 1e-3 | 96.90 ± 0.11 | 86.3 ± 0.3 | 95.70 ± 0.40 | 96.11 ± 0.35 | 20.3 |
+| 9 Layer | 96.86 ± 0.18 | 86.9 ± 0.4 | 95.87 ± 0.34 | 96.24 ± 0.33 | 19.3 |
+
+7 Layer klar besser als 5, darüber kein Gewinn; Top 3 im Rauschen. Seed-Streuung ~±0.3 Pp. im Instanz-F1 → immer mehrere Seeds vergleichen. Schwachstellen: Teile mit 6+ Features (~74 % fehlerfrei), sich berührende Features (Instanz-F1 ~93.5 %). Architekturgrösse scheint ausgereizt, nächster Hebel eher Merkmale oder Fehleranalyse.
 
 Werte sind optimistisch, weil Train und Test aus demselben einfachen Generator stammen.
 
