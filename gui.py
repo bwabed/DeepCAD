@@ -353,6 +353,11 @@ class App:
             os.path.basename(p): p
             for p in sorted(glob.glob(os.path.join(ROOT, "runs", "*.pt")))
         }
+        # Laufordner von train.py: runs/<Datum>_<Name>/model.pt
+        self.models.update({
+            os.path.basename(os.path.dirname(p)): p
+            for p in sorted(glob.glob(os.path.join(ROOT, "runs", "*", "model.pt")))
+        })
         default_model = next(
             (m for m in ("instance.pt", "full.pt") if m in self.models),
             next(iter(self.models), ""),

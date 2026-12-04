@@ -16,9 +16,7 @@ Error types per ground-truth instance:
 """
 
 import argparse
-import glob
 import os
-import random
 from collections import Counter
 
 import numpy as np
@@ -28,8 +26,7 @@ from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
 from aag.generate import CLASSES, make_part
 from aag.model import collate, group_instances
-from predict import load_model
-from train import load
+from evaluate import load, load_model, split_files
 
 
 def instance_errors(
@@ -75,9 +72,7 @@ def main() -> None:
     ap.add_argument("--out", default=os.path.join("data", "cases"), help="output folder")
     args = ap.parse_args()
 
-    files = sorted(glob.glob(f"{args.data}/graphs/*.npz"))
-    random.Random(0).shuffle(files)  # same split as train.py
-    test_files = files[int(0.9 * len(files)) :]
+    test_files = split_files(args.data)[2]  # same split as train.py
     model = load_model(args.model)
     if not model.instance_head:
         raise SystemExit(f"{args.model} has no instance head")
@@ -93,7 +88,7 @@ def main() -> None:
             prob = torch.sigmoid(model.pair_logits(feat, b["pair_index"], b["pair_attr"]))
             pred_inst, pred_cls = group_instances(
                 logits.argmax(-1).numpy(), b["pair_index"].numpy(), prob.numpy(),
-                edge_index=g["edge_index"],
+                threshold=model.threshold, edge_index=g["edge_index"],
             )
             errs = instance_errors(g["y"], g["inst"], pred_inst, pred_cls)
             totals.update(errs)

@@ -20,9 +20,33 @@ Alternativ manuell: `pip install -r requirements.txt`.
 
 ```bash
 python build_dataset.py --n 4000 --out data      # ~2 min, synthetische Teile + Graphen
-python train.py --out runs/full.pt               # ~4 min, Training + Test-Metriken
+python train.py --name base                      # ~5 min, Training + Test-Auswertung
 python predict.py data/step/part_00050.step --png out.png
 ```
+
+Jeder Trainingslauf bekommt einen eigenen Ordner `runs/<Datum>-<Zeit>_<name>/` mit `config.json` (alle Hyperparameter, Parameterzahl, Git-Commit, Dauer, beste Epoche), `train.log`, `history.csv` und `learning_curves.png` (Loss Train/Val, Validierungsmetriken, Lernrate pro Epoche), `model.pt` (bestes Modell auf Validierung) und `test/` mit der Auswertung auf dem Testsplit:
+
+| Datei | Inhalt |
+|---|---|
+| `metrics.csv` | alle Metriken mit 95-%-Bootstrap-Intervall über die Teile |
+| `per_class.csv` | Precision, Recall, IoU, F1, Instanz-F1, PQ pro Klasse |
+| `confusion.csv` / `.png` | Konfusionsmatrix der Flächen |
+| `strata.csv` | Hauptmetriken nach Platte/Quader, Anzahl Features, sich berührende Features |
+| `parts.csv` | eine Zeile pro Teil (falsche Flächen, Instanzfehler) |
+
+Metriken (Definitionen in `aag/metrics.py`): Face-Accuracy, mIoU, Macro-F1, Anteil fehlerfreier Teile, Kalibrierung (ECE); mit Instanz-Kopf Instanz-P/R/F1 (exakt), Panoptic Quality (PQ = SQ × RQ, Matching ab IoU 0.5), verschmolzene/zerteilte Instanzen, Teile ohne Instanzfehler, Paar-F1; dazu Inferenzzeit pro Teil.
+
+Hyperparameter testen und vergleichen (Läufe, die sich nur im Seed unterscheiden, werden zu Mittelwert ± Standardabweichung zusammengefasst):
+
+```bash
+python train.py --name dim128 --dim 128 --seed 0
+python train.py --name dim128 --dim 128 --seed 1
+python evaluate.py --summary runs/2026*        # -> runs/summary.csv, runs/summary_grouped.csv
+python evaluate.py runs/<lauf>                 # Lauf neu auswerten (z. B. --threshold 0.8)
+python evaluate.py --model runs/instance.pt --out runs/instance_eval   # alte Checkpoints
+```
+
+Einstellbar in `train.py`: `--epochs --bs --lr --weight_decay --grad_clip --class_weight_power --dim --layers --emb_dim --lambda_inst --hard_weight --threshold --seed` sowie die Ablationen.
 
 Für Live-Demos gibt es eine kleine GUI (Eingabe, Vorhersage und ggf. Ground Truth nebeneinander, mit der Maus drehbar, Klick auf eine Fläche zeigt die Klassenwahrscheinlichkeiten):
 
@@ -40,8 +64,8 @@ python find_cases.py --model runs/instance.pt --n 20
 Ablationen:
 
 ```bash
-python train.py --no_graph --out runs/no_graph.pt            # MLP pro Fläche, ohne Topologie
-python train.py --drop_convexity --out runs/no_convexity.pt  # Graph ohne Kantenkonvexität
+python train.py --name no_graph --no_graph                # MLP pro Fläche, ohne Topologie
+python train.py --name no_convexity --drop_convexity      # Graph ohne Kantenkonvexität
 ```
 
 ## Aufbau

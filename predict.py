@@ -93,8 +93,11 @@ def load_model(path: str) -> AAGNetLite:
         NODE_DIM,
         EDGE_DIM,
         len(CLASSES),
+        dim=ckpt.get("dim", 96),
+        layers=ckpt.get("layers", 5),  # checkpoints without the key predate the option and have 5
         use_graph=ckpt["use_graph"],
         instance_head=ckpt.get("instance_head", False),
+        emb_dim=ckpt.get("emb_dim", 32),
     )
     model.load_state_dict(ckpt["state"])
     model.eval()
