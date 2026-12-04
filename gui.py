@@ -368,7 +368,8 @@ class App:
             textvariable=self.model_var,
             values=list(self.models),
             state="readonly",
-            width=14,
+            # breit genug für den längsten Namen, z. B. 20261201-205406_layers7_lr1e-3
+            width=max([14, *(len(m) + 2 for m in self.models)]),
         )
         mb.pack(side="left")
         mb.bind("<<ComboboxSelected>>", lambda e: self.run_model())
