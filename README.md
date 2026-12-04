@@ -36,6 +36,14 @@ Jeder Trainingslauf bekommt einen eigenen Ordner `runs/<Datum>-<Zeit>_<name>/` m
 
 Metriken (Definitionen in `aag/metrics.py`): Face-Accuracy, mIoU, Macro-F1, Anteil fehlerfreier Teile, Kalibrierung (ECE); mit Instanz-Kopf Instanz-P/R/F1 (exakt), Panoptic Quality (PQ = SQ × RQ, Matching ab IoU 0.5), verschmolzene/zerteilte Instanzen, Teile ohne Instanzfehler, Paar-F1; dazu Inferenzzeit pro Teil.
 
+Warum diese Metriken:
+
+- **mIoU statt Face-Accuracy als Hauptmetrik.** Die meisten Flächen sind `stock`; ein Modell, das seltene Klassen vernachlässigt, hat trotzdem eine hohe Face-Accuracy. Face-Accuracy wird nur zur Vergleichbarkeit mit der Literatur (AAGNet, MFCAD++) angegeben.
+- **Anteil fehlerfreier Teile** ist die praxisnächste Zahl: Ein Teil mit einer einzigen falschen Fläche muss trotzdem manuell geprüft werden.
+- **Instanz-F1 (exakt) und PQ zusammen.** Die exakte Metrik entspricht der Feature- bzw. Werkzeugliste, die nachgelagert gebraucht wird. PQ zählt eine Instanz auch dann als gefunden, wenn ihr einzelne Flächen fehlen. Der Abstand zwischen beiden zeigt, ob Fehler knapp daneben oder grob sind.
+- **Unsicherheit immer mit angeben.** Bei 400 Testteilen streuen Läufe mit verschiedenen Seeds um etwa ±0.3 Prozentpunkte im Instanz-F1. Unterschiede unter etwa einem Prozentpunkt sind mit einem einzelnen Lauf nicht vom Zufall zu unterscheiden. Varianten deshalb mit mindestens 3 Seeds vergleichen. Das Bootstrap-Intervall in `metrics.csv` erfasst nur die Unsicherheit durch den endlichen Testsatz, nicht die durch das Training.
+- **Vorschlag für die Haupttabelle der Arbeit:** mIoU, Instanz-F1, PQ und Anteil fehlerfreier Teile, jeweils als Mittelwert ± Standardabweichung über Seeds. Dazu die Konfusionsmatrix als Grafik und die Aufschlüsselung nach Komplexität aus `strata.csv`.
+
 Hyperparameter testen und vergleichen (Läufe, die sich nur im Seed unterscheiden, werden zu Mittelwert ± Standardabweichung zusammengefasst):
 
 ```bash
@@ -89,6 +97,7 @@ Bewusst nur lageunabhängige Größen, damit das Modell rotations- und translati
 
 - Synthetische Platten und Quader mit 7 Feature-Klassen. Für die Arbeit: auf MFCAD++ oder MFInstSeg wechseln (24 Klassen, viel mehr Überschneidungen), Lader schreiben, der deren Labels einliest.
 - Synthetische Daten sind „sauber“. Mit echten Industrieteilen testen, um den Domain Gap zu sehen.
+- Train und Test stammen aus demselben Generator, alle Zahlen sind daher optimistisch. Günstiger erster Schritt vor MFCAD++ und echten Teilen: ein zweiter Testsatz mit veränderten Generator-Parametern (andere Dicken, mehr Features pro Teil, neue Formen), ausgewertet mit `evaluate.py --model ... --data <neuer Ordner>` (wertet derzeit nur den Testanteil von 10 % aus; für einen reinen Testsatz bräuchte `evaluate.py` noch eine Option, alle Teile zu nehmen). Das zeigt, wie stark das Modell an die Trainingsverteilung gebunden ist.
 - Instanzsegmentierung ist umgesetzt (siehe Entwicklungsverlauf). Etwa die Hälfte der verbleibenden Instanzfehler ist semantisch (Tasche ↔ Cutout ↔ Sackloch), der nächste Hebel ist eher die Klassifikation.
 - Keine UV-Grid-Geometrie. Ein kleines CNN auf UV-Samples pro Fläche (UV-Net) wäre die naheliegende Erweiterung.
 - Feature-Parameter (Durchmesser, Tiefe) aus den gruppierten Flächen ableiten.
@@ -129,6 +138,13 @@ Stand (`runs/instance.pt`): Face-Accuracy 98.7 %, mIoU 96.7 %, Instanz-F1 95.4 %
     | 9 Layer | 96.86 ± 0.18 | 86.9 ± 0.4 | 95.87 ± 0.34 | 96.24 ± 0.33 | 83.9 ± 1.0 | 3.7 / 19.3 | 693k | 7.1 |
 
     Ergebnis: 7 Layer sind klar besser als 5 (alle drei Seeds vor allen drei Seeds der Basis), vor allem weniger zerteilte Instanzen; das grössere Blickfeld im Graphen hilft bei sich berührenden Features. 9 Layer und die Kombination mit lr 1e-3 bringen nichts mehr dazu; die Unterschiede zwischen den drei besten Varianten liegen im Rauschen. Einzelne Läufe streuen um etwa ±0.3 Prozentpunkte im Instanz-F1, Vergleiche brauchen deshalb mehrere Seeds. Fehler häufen sich bei Teilen mit 6+ Features (nur ~74 % fehlerfrei) und bei sich berührenden Features (Instanz-F1 ~93.5 % gegenüber ~98.8 % bei getrennten). Kurze Einbrüche der Validierungs-Accuracy treten trotz Clipping in etwa der Hälfte der Läufe auf, schaden dem besten Checkpoint (Epoche 21–29) aber nicht.
+
+    Ab etwa Epoche 24 sinkt der Validierungs-Loss nicht mehr (um 0.11), während der Trainings-Loss bis etwa 0.04 weiterfällt: eine leichte Überanpassung am Schluss. Mehr als 30 Epochen bringen deshalb vermutlich nichts.
+
+    Fehlerbild der drei besten Läufe (`runs/2026*`, je `test/per_class.csv` und `test/confusion.csv`):
+
+    - **`cutout` ist die mit Abstand schwächste Klasse bei den Instanzen:** Instanz-F1 86.8–90.7 %, alle anderen Klassen 96–99 %. Semantisch (IoU ~96 %) liegt cutout dagegen im Mittelfeld. Cutouts werden also meist richtig klassifiziert, aber falsch gruppiert. Das ist der naheliegende Startpunkt für die Fehleranalyse mit `find_cases.py`.
+    - **Häufigste Verwechslungen** (Flächen, Summe über 400 Testteile): pocket → blind_hole 26–28, pocket → cutout 21–26, cutout → stock 10–27, stock → cutout 11–21, chamfer → stock 17–19, cutout → through_hole 10. Die meisten betreffen Taschen, Durchbrüche und die Kontur, also Features, deren Flächen lokal gleich aussehen und sich vor allem durch Tiefe oder Durchgang unterscheiden.
 
 ## Ergebnisse (Testsplit, 400 ungesehene Teile, 85 % Platten, 8 Klassen)
 
