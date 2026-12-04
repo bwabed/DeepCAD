@@ -1,0 +1,56 @@
+instance head on, pos_weight 3.23
+train/val/test = 3200/400/400 parts, params = 412,601
+ep  0 loss 2.6936 val acc 0.8124 mIoU 0.6378 parts 100% 0.065 inst F1 0.065 merged 0 split 1554 pair F1 0.517 (11s)
+ep  1 loss 1.4919 val acc 0.9099 mIoU 0.8166 parts 100% 0.268 inst F1 0.158 merged 37 split 1448 pair F1 0.871 (10s)
+ep  2 loss 0.8110 val acc 0.9469 mIoU 0.8743 parts 100% 0.415 inst F1 0.680 merged 44 split 315 pair F1 0.930 (11s)
+ep  3 loss 0.6033 val acc 0.9644 mIoU 0.9143 parts 100% 0.608 inst F1 0.743 merged 39 split 237 pair F1 0.946 (11s)
+ep  4 loss 0.4636 val acc 0.9661 mIoU 0.9088 parts 100% 0.578 inst F1 0.682 merged 21 split 380 pair F1 0.924 (10s)
+ep  5 loss 0.4259 val acc 0.9558 mIoU 0.8759 parts 100% 0.562 inst F1 0.794 merged 27 split 189 pair F1 0.948 (10s)
+ep  6 loss 0.3758 val acc 0.9688 mIoU 0.9197 parts 100% 0.675 inst F1 0.859 merged 31 split 99 pair F1 0.958 (11s)
+ep  7 loss 0.3380 val acc 0.9692 mIoU 0.9206 parts 100% 0.603 inst F1 0.820 merged 14 split 159 pair F1 0.951 (10s)
+ep  8 loss 0.2835 val acc 0.9721 mIoU 0.9282 parts 100% 0.670 inst F1 0.865 merged 14 split 111 pair F1 0.971 (10s)
+ep  9 loss 0.2595 val acc 0.9777 mIoU 0.9474 parts 100% 0.752 inst F1 0.922 merged 24 split 25 pair F1 0.969 (11s)
+ep 10 loss 0.2504 val acc 0.9767 mIoU 0.9384 parts 100% 0.713 inst F1 0.905 merged 26 split 53 pair F1 0.969 (11s)
+ep 11 loss 0.2283 val acc 0.9770 mIoU 0.9399 parts 100% 0.730 inst F1 0.874 merged 18 split 109 pair F1 0.974 (10s)
+ep 12 loss 0.1966 val acc 0.9821 mIoU 0.9499 parts 100% 0.738 inst F1 0.904 merged 27 split 56 pair F1 0.972 (10s)
+ep 13 loss 0.1773 val acc 0.9858 mIoU 0.9622 parts 100% 0.800 inst F1 0.922 merged 15 split 54 pair F1 0.973 (11s)
+ep 14 loss 0.1583 val acc 0.9882 mIoU 0.9676 parts 100% 0.853 inst F1 0.912 merged 12 split 80 pair F1 0.973 (10s)
+ep 15 loss 0.1623 val acc 0.9845 mIoU 0.9619 parts 100% 0.787 inst F1 0.885 merged 7 split 108 pair F1 0.976 (10s)
+ep 16 loss 0.1510 val acc 0.9856 mIoU 0.9651 parts 100% 0.815 inst F1 0.911 merged 12 split 79 pair F1 0.979 (10s)
+ep 17 loss 0.1414 val acc 0.9880 mIoU 0.9674 parts 100% 0.835 inst F1 0.948 merged 10 split 25 pair F1 0.985 (11s)
+ep 18 loss 0.1229 val acc 0.9880 mIoU 0.9662 parts 100% 0.828 inst F1 0.940 merged 11 split 39 pair F1 0.985 (12s)
+ep 19 loss 0.1040 val acc 0.9875 mIoU 0.9673 parts 100% 0.828 inst F1 0.945 merged 13 split 32 pair F1 0.987 (9s)
+ep 20 loss 0.0970 val acc 0.9891 mIoU 0.9731 parts 100% 0.843 inst F1 0.940 merged 10 split 43 pair F1 0.985 (10s)
+ep 21 loss 0.0823 val acc 0.9897 mIoU 0.9717 parts 100% 0.860 inst F1 0.955 merged 9 split 23 pair F1 0.987 (9s)
+ep 22 loss 0.0720 val acc 0.9883 mIoU 0.9714 parts 100% 0.840 inst F1 0.951 merged 8 split 26 pair F1 0.988 (9s)
+ep 23 loss 0.0629 val acc 0.9894 mIoU 0.9723 parts 100% 0.858 inst F1 0.948 merged 11 split 34 pair F1 0.987 (9s)
+ep 24 loss 0.0570 val acc 0.9898 mIoU 0.9727 parts 100% 0.853 inst F1 0.952 merged 9 split 28 pair F1 0.989 (9s)
+ep 25 loss 0.0494 val acc 0.9898 mIoU 0.9716 parts 100% 0.850 inst F1 0.950 merged 8 split 27 pair F1 0.988 (9s)
+ep 26 loss 0.0465 val acc 0.9898 mIoU 0.9729 parts 100% 0.855 inst F1 0.947 merged 7 split 32 pair F1 0.987 (9s)
+ep 27 loss 0.0437 val acc 0.9901 mIoU 0.9737 parts 100% 0.858 inst F1 0.953 merged 7 split 26 pair F1 0.989 (9s)
+ep 28 loss 0.0412 val acc 0.9899 mIoU 0.9729 parts 100% 0.858 inst F1 0.952 merged 6 split 28 pair F1 0.988 (9s)
+ep 29 loss 0.0404 val acc 0.9901 mIoU 0.9735 parts 100% 0.858 inst F1 0.952 merged 6 split 28 pair F1 0.988 (9s)
+TEST {
+ "face_acc": 0.987199500468311,
+ "miou": 0.9665950910392649,
+ "part_acc": 0.8475,
+ "iou": {
+  "stock": 0.9845,
+  "through_hole": 0.9398,
+  "blind_hole": 0.9614,
+  "pocket": 0.9801,
+  "through_slot": 0.9674,
+  "step": 0.9622,
+  "cutout": 0.9561,
+  "chamfer": 0.9813
+ },
+ "inst_precision": 0.947485536270583,
+ "inst_recall": 0.9585772174696083,
+ "inst_f1": 0.9529991047448523,
+ "merged": 8,
+ "split": 24,
+ "pair_f1": 0.9829604918890633
+}
+
+# Testmetriken mit Threshold 0.7 und Aufteilung in zusammenhängende Teile neu berechnet:
+# inst F1 0.9542, merged 3, split 26 (siehe instance_test.json)

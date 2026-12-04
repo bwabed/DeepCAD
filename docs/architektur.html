@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AAGNetLite Architektur</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: eine ruhige Lesespalte, Diagramme dürfen breiter werden und scrollen in sich. */
+:root {
+  --bg: #f4f6f9; --surface: #ffffff; --fg: #1a2130; --muted: #5a6477; --line: #c6cdd9;
+  --node: #2c5bcc; --edge: #c25e17; --inst: #17826a; --post: #737b8c;
+  --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #11151c; --surface: #19202a; --fg: #e3e8f0; --muted: #98a2b4; --line: #364052;
+  --node: #7fa3ff; --edge: #f2975c; --inst: #4fc8a6; --post: #8d95a6; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #11151c; --surface: #19202a; --fg: #e3e8f0; --muted: #98a2b4; --line: #364052;
+  --node: #7fa3ff; --edge: #f2975c; --inst: #4fc8a6; --post: #8d95a6; color-scheme: dark }
+
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 var(--sans);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 40px 64px; }
+main { max-width: 980px; margin: 0 auto; display: grid; gap: 48px; }
+header { display: grid; gap: 8px; max-width: 68ch; }
+h1 { font-size: 2rem; font-weight: 600; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { font-size: 1.25rem; font-weight: 600; margin: 0; text-wrap: balance; }
+p { margin: 0; max-width: 68ch; }
+.eyebrow { font: 500 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+code { font: 13px var(--mono); background: color-mix(in srgb, var(--node) 10%, var(--surface)); padding: 1px 5px; border-radius: 4px; }
+section { display: grid; gap: 16px; }
+.fig { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 20px; overflow-x: auto; }
+.fig svg { display: block; width: 100%; height: auto; }
+.fig.wide svg { min-width: 720px; }
+.fig.xwide svg { min-width: 820px; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 24px; align-items: center; }
+.split > * { min-width: 0; }
+@media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 14px; height: 14px; border-radius: 3px; border: 1.5px solid; }
+.sw.n { border-color: var(--node); background: color-mix(in srgb, var(--node) 14%, var(--surface)); }
+.sw.e { border-color: var(--edge); background: color-mix(in srgb, var(--edge) 14%, var(--surface)); }
+.sw.i { border-color: var(--inst); background: color-mix(in srgb, var(--inst) 14%, var(--surface)); }
+.sw.p { border-color: var(--post); border-style: dashed; background: var(--surface); }
+.formula { font: 14px/1.8 var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; overflow-x: auto; white-space: pre; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.tbl { overflow-x: auto; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--muted); font-size: 12px; letter-spacing: .05em; text-transform: uppercase; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); }
+tr.total td { font-weight: 600; border-bottom: none; }
+
+/* SVG */
+svg .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.3; }
+svg .box.n { fill: color-mix(in srgb, var(--node) 12%, var(--surface)); stroke: var(--node); }
+svg .box.e { fill: color-mix(in srgb, var(--edge) 12%, var(--surface)); stroke: var(--edge); }
+svg .box.i { fill: color-mix(in srgb, var(--inst) 12%, var(--surface)); stroke: var(--inst); }
+svg .box.p { fill: var(--surface); stroke: var(--post); stroke-dasharray: 5 4; }
+svg .box.sh { fill: var(--surface); stroke: var(--node); opacity: .55; }
+svg .grp { fill: none; stroke: var(--line); stroke-dasharray: 4 4; stroke-width: 1.2; }
+svg .ln { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+svg .ln.n { stroke: var(--node); } svg .ln.e { stroke: var(--edge); } svg .ln.i { stroke: var(--inst); }
+svg .cc { stroke: var(--edge); stroke-width: 2.2; fill: none; }
+svg .cv { stroke: var(--edge); stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; }
+svg .op { fill: var(--surface); stroke: var(--muted); stroke-width: 1.3; }
+svg .dot { fill: var(--muted); }
+svg .mk-m { fill: var(--muted); } svg .mk-n { fill: var(--node); } svg .mk-e { fill: var(--edge); } svg .mk-i { fill: var(--inst); }
+svg text { font-family: var(--sans); }
+svg .t { fill: var(--fg); font-size: 13px; font-weight: 500; }
+svg .s { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
+svg .g { fill: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+svg .big { fill: var(--fg); font-size: 16px; font-weight: 600; }
+</style>
+
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">aag/model.py · AAGNetLite</div>
+    <h1>AAGNetLite Architektur</h1>
+    <p>Ein kantenabhängiges Graph Neural Network auf dem Attributed Adjacency Graph eines Bauteils. Es sagt für jede B-Rep-Fläche eine Feature-Klasse voraus und gruppiert optional die Flächen zu Bearbeitungsinstanzen.</p>
+  </header>
+
+  <section>
+    <h2>Eingabe: der Graph</h2>
+    <div class="split">
+      <div class="fig">
+        <svg viewBox="0 0 460 280" role="img" aria-label="AAG einer rechteckigen Tasche">
+          <!-- Kanten -->
+          <path class="cv" d="M230 56 L80 122"/><path class="cv" d="M230 56 L180 122"/>
+          <path class="cv" d="M230 56 L280 122"/><path class="cv" d="M230 56 L380 122"/>
+          <path class="cc" d="M80 158 L230 222"/><path class="cc" d="M180 158 L230 222"/>
+          <path class="cc" d="M280 158 L230 222"/><path class="cc" d="M380 158 L230 222"/>
+          <path class="cc" d="M115 140 H145"/><path class="cc" d="M215 140 H245"/><path class="cc" d="M315 140 H345"/>
+          <!-- Knoten -->
+          <rect class="box" x="170" y="20" width="120" height="36" rx="18"/>
+          <text class="t" x="230" y="43" text-anchor="middle">Deckfläche</text>
+          <rect class="box n" x="45" y="122" width="70" height="36" rx="18"/><text class="t" x="80" y="145" text-anchor="middle">Wand</text>
+          <rect class="box n" x="145" y="122" width="70" height="36" rx="18"/><text class="t" x="180" y="145" text-anchor="middle">Wand</text>
+          <rect class="box n" x="245" y="122" width="70" height="36" rx="18"/><text class="t" x="280" y="145" text-anchor="middle">Wand</text>
+          <rect class="box n" x="345" y="122" width="70" height="36" rx="18"/><text class="t" x="380" y="145" text-anchor="middle">Wand</text>
+          <rect class="box n" x="170" y="222" width="120" height="36" rx="18"/>
+          <text class="t" x="230" y="245" text-anchor="middle">Taschenboden</text>
+        </svg>
+      </div>
+      <div style="display:grid;gap:12px">
+        <p>Beispiel: eine rechteckige Tasche. Jede <strong>Fläche</strong> ist ein Knoten, jede gemeinsame <strong>B-Rep-Kante</strong> eine Kante im Graphen.</p>
+        <p>Knoten tragen 10 Attribute (Flächentyp, Flächenanteil, Anzahl innerer Loops, Zylinderradius). Kanten tragen 9 Attribute, das wichtigste ist die Konvexität. Alle Attribute sind lageinvariant.</p>
+        <div class="legend">
+          <span><svg width="30" height="10"><path d="M0 5 H30" style="stroke:var(--edge);stroke-width:2.2"/></svg>konkav</span>
+          <span><svg width="30" height="10"><path d="M0 5 H30" style="stroke:var(--edge);stroke-width:1.6;stroke-dasharray:5 4"/></svg>konvex</span>
+        </div>
+        <p>Das Muster „Boden über konkave Kanten mit Wänden verbunden, Wände über konvexe Kanten mit der Deckfläche“ ist genau das, was das Netz lernt.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Gesamtaufbau</h2>
+    <div class="legend">
+      <span><i class="sw n"></i>Knotenpfad (Flächen)</span>
+      <span><i class="sw e"></i>Kantenpfad</span>
+      <span><i class="sw i"></i>Instanz-Kopf (optional)</span>
+      <span><i class="sw p"></i>Nachbearbeitung, kein NN</span>
+    </div>
+    <div class="fig wide">
+      <svg viewBox="0 0 760 956" role="img" aria-label="Gesamtarchitektur von AAGNetLite">
+        <defs>
+          <marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk-m" d="M0 0 L10 5 L0 10 z"/></marker>
+          <marker id="an" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk-n" d="M0 0 L10 5 L0 10 z"/></marker>
+          <marker id="ae" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk-e" d="M0 0 L10 5 L0 10 z"/></marker>
+          <marker id="ai" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk-i" d="M0 0 L10 5 L0 10 z"/></marker>
+        </defs>
+
+        <!-- Eingaben -->
+        <rect class="box n" x="100" y="20" width="260" height="64" rx="8"/>
+        <text class="t" x="230" y="46" text-anchor="middle">Knotenattribute (Flächen)</text>
+        <text class="s" x="230" y="66" text-anchor="middle">n × 10</text>
+        <rect class="box e" x="430" y="20" width="260" height="64" rx="8"/>
+        <text class="t" x="560" y="46" text-anchor="middle">Kantenattribute (B-Rep-Kanten)</text>
+        <text class="s" x="560" y="66" text-anchor="middle">E × 9 · inkl. konvex/konkav</text>
+
+        <path class="ln n" d="M230 84 V112" marker-end="url(#an)"/>
+        <path class="ln e" d="M560 84 V112" marker-end="url(#ae)"/>
+
+        <!-- Encoder -->
+        <rect class="box n" x="100" y="114" width="260" height="50" rx="8"/>
+        <text class="t" x="230" y="136" text-anchor="middle">Knoten-Encoder</text>
+        <text class="s" x="230" y="154" text-anchor="middle">MLP 10 → 96 → 96</text>
+        <rect class="box e" x="430" y="114" width="260" height="50" rx="8"/>
+        <text class="t" x="560" y="136" text-anchor="middle">Kanten-Encoder</text>
+        <text class="s" x="560" y="154" text-anchor="middle">MLP 9 → 48 → 48</text>
+
+        <!-- Message Passing -->
+        <rect class="grp" x="40" y="214" width="680" height="160" rx="10"/>
+        <text class="g" x="704" y="236" text-anchor="end">MESSAGE PASSING</text>
+        <path class="ln n" d="M230 164 V230" marker-end="url(#an)"/>
+        <text class="s" x="240" y="196">h · n × 96</text>
+        <path class="ln e" d="M560 164 V290 H380" marker-end="url(#ae)"/>
+        <text class="s" x="570" y="196">e · E × 48</text>
+        <text class="s" x="472" y="282" text-anchor="middle">in jede Nachricht</text>
+        <rect class="box sh" x="116" y="234" width="260" height="80" rx="8"/>
+        <rect class="box sh" x="108" y="242" width="260" height="80" rx="8"/>
+        <rect class="box n" x="100" y="250" width="260" height="80" rx="8"/>
+        <text class="t" x="230" y="278" text-anchor="middle">EdgeConvLayer × 7</text>
+        <text class="s" x="230" y="298" text-anchor="middle">Nachricht → mean+max → Update</text>
+        <text class="s" x="230" y="314" text-anchor="middle">Residual + LayerNorm</text>
+        <text class="s" x="704" y="362" text-anchor="end">7 Layer = Information aus bis zu 7 Kanten Abstand</text>
+
+        <!-- Readout -->
+        <path class="ln n" d="M230 330 V402" marker-end="url(#an)"/>
+        <rect class="box n" x="100" y="404" width="590" height="60" rx="8"/>
+        <text class="t" x="395" y="430" text-anchor="middle">Globaler Readout: h_i ‖ Mittelwert von h über alle Flächen des Bauteils</text>
+        <text class="s" x="395" y="450" text-anchor="middle">n × 192 · jede Fläche kennt den Kontext des ganzen Teils</text>
+
+        <!-- Klassifikation -->
+        <path class="ln n" d="M230 464 V512" marker-end="url(#an)"/>
+        <rect class="box n" x="100" y="514" width="260" height="50" rx="8"/>
+        <text class="t" x="230" y="535" text-anchor="middle">Klassifikationskopf</text>
+        <text class="s" x="230" y="553" text-anchor="middle">MLP 192 → 96 → 8</text>
+        <path class="ln n" d="M230 564 V602" marker-end="url(#an)"/>
+        <rect class="box n" x="100" y="604" width="260" height="50" rx="8"/>
+        <text class="t" x="230" y="625" text-anchor="middle">Klasse pro Fläche</text>
+        <text class="s" x="230" y="643" text-anchor="middle">n × 8 Logits → argmax</text>
+
+        <!-- Instanz-Kopf -->
+        <rect class="grp" x="400" y="494" width="320" height="290" rx="10"/>
+        <text class="g" x="416" y="776">INSTANZ-KOPF (OPTIONAL)</text>
+        <path class="ln i" d="M560 464 V526" marker-end="url(#ai)"/>
+        <rect class="box i" x="430" y="528" width="260" height="50" rx="8"/>
+        <text class="t" x="560" y="549" text-anchor="middle">Instanz-Embedding</text>
+        <text class="s" x="560" y="567" text-anchor="middle">MLP 192 → 96 → 32</text>
+        <path class="ln i" d="M560 578 V698" marker-end="url(#ai)"/>
+        <text class="s" x="570" y="632">z · n × 32</text>
+        <text class="s" x="570" y="648">für alle Paare i &lt; j</text>
+        <rect class="box i" x="430" y="700" width="260" height="66" rx="8"/>
+        <text class="t" x="560" y="722" text-anchor="middle">Paar-MLP · 73 → 96 → 1</text>
+        <text class="s" x="560" y="744" text-anchor="middle">|z_i − z_j|, z_i · z_j, Paarmerkmale</text>
+
+        <rect class="box" x="100" y="700" width="260" height="66" rx="8"/>
+        <text class="t" x="230" y="722" text-anchor="middle">Paarmerkmale (9)</text>
+        <text class="s" x="230" y="740" text-anchor="middle">Abstand, Hops, Koplanarität,</text>
+        <text class="s" x="230" y="755" text-anchor="middle">Bodenversatz · aus Geometrie</text>
+        <path class="ln" d="M360 733 H428" marker-end="url(#am)"/>
+
+        <!-- Gruppierung -->
+        <path class="ln i" d="M560 766 V832" marker-end="url(#ai)"/>
+        <text class="s" x="570" y="808">p(gleiche Instanz) · P × 1</text>
+        <path class="ln n" d="M100 629 H72 V862 H98" marker-end="url(#an)"/>
+        <text class="s" x="78" y="820">Klassen</text>
+        <rect class="box p" x="100" y="834" width="590" height="56" rx="8"/>
+        <text class="t" x="395" y="857" text-anchor="middle">group_instances: Average Linkage über alle Nicht-stock-Flächen</text>
+        <text class="s" x="395" y="877" text-anchor="middle">kein neuronales Netz · Klasse je Instanz per Mehrheitsentscheid</text>
+        <path class="ln" d="M395 890 V918" marker-end="url(#am)"/>
+        <text class="big" x="395" y="942" text-anchor="middle">Instanzen mit Klasse</text>
+      </svg>
+    </div>
+    <p>Alle MLPs haben denselben Aufbau: <code>Linear → LayerNorm → GELU → Linear</code>. Mit <code>use_graph=False</code> fallen Message Passing und Readout weg; das ist die Ablation „MLP ohne Graph“ mit 50.6 % Face-Accuracy.</p>
+  </section>
+
+  <section>
+    <h2>Ein Message-Passing-Schritt</h2>
+    <p>So aktualisiert ein <code>EdgeConvLayer</code> die Fläche i. Für jeden Nachbarn j entsteht eine eigene Nachricht, in die auch die Kante zwischen i und j eingeht.</p>
+    <div class="fig xwide">
+      <svg viewBox="0 0 940 224" role="img" aria-label="Ablauf eines EdgeConvLayer">
+        <defs>
+          <marker id="bm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk-m" d="M0 0 L10 5 L0 10 z"/></marker>
+        </defs>
+        <!-- Skip-Verbindungen -->
+        <path class="ln" d="M80 40 V18 H790 V94" marker-end="url(#bm)"/>
+        <path class="ln" d="M580 18 V94" marker-end="url(#bm)"/>
+        <circle class="dot" cx="580" cy="18" r="3.5"/>
+        <text class="s" x="330" y="12" text-anchor="middle">h_i</text>
+        <text class="s" x="690" y="12" text-anchor="middle">Residual</text>
+
+        <!-- Eingaben -->
+        <rect class="box n" x="20" y="40" width="120" height="36" rx="8"/><text class="t" x="80" y="63" text-anchor="middle">h_i (Fläche i)</text>
+        <rect class="box n" x="20" y="92" width="120" height="36" rx="8"/><text class="t" x="80" y="115" text-anchor="middle">h_j (Nachbar j)</text>
+        <rect class="box e" x="20" y="144" width="120" height="36" rx="8"/><text class="t" x="80" y="167" text-anchor="middle">e_ij (Kante)</text>
+        <path class="ln" d="M140 58 L177 102" marker-end="url(#bm)"/>
+        <path class="ln" d="M140 110 H174" marker-end="url(#bm)"/>
+        <path class="ln" d="M140 162 L177 118" marker-end="url(#bm)"/>
+        <circle class="op" cx="190" cy="110" r="14"/><text class="t" x="190" y="115" text-anchor="middle">‖</text>
+
+        <path class="ln" d="M204 110 H238" marker-end="url(#bm)"/>
+        <text class="s" x="221" y="100" text-anchor="middle">240</text>
+        <rect class="box n" x="240" y="86" width="130" height="48" rx="8"/>
+        <text class="t" x="305" y="106" text-anchor="middle">MLP_msg</text>
+        <text class="s" x="305" y="124" text-anchor="middle">→ m_ij (96)</text>
+
+        <!-- Aggregation -->
+        <text class="s" x="398" y="50" text-anchor="middle">über alle j</text>
+        <path class="ln" d="M370 110 C400 110 400 74 428 74" marker-end="url(#bm)"/>
+        <path class="ln" d="M370 110 C400 110 400 146 428 146" marker-end="url(#bm)"/>
+        <rect class="box" x="430" y="56" width="90" height="36" rx="8"/><text class="t" x="475" y="79" text-anchor="middle">mean</text>
+        <rect class="box" x="430" y="128" width="90" height="36" rx="8"/><text class="t" x="475" y="151" text-anchor="middle">max</text>
+        <path class="ln" d="M520 74 C550 74 550 104 566 106" marker-end="url(#bm)"/>
+        <path class="ln" d="M520 146 C550 146 550 116 566 114" marker-end="url(#bm)"/>
+        <circle class="op" cx="580" cy="110" r="14"/><text class="t" x="580" y="115" text-anchor="middle">‖</text>
+
+        <!-- Update -->
+        <path class="ln" d="M594 110 H628" marker-end="url(#bm)"/>
+        <text class="s" x="611" y="100" text-anchor="middle">288</text>
+        <rect class="box n" x="630" y="86" width="130" height="48" rx="8"/>
+        <text class="t" x="695" y="106" text-anchor="middle">MLP_upd</text>
+        <text class="s" x="695" y="124" text-anchor="middle">288 → 96 → 96</text>
+        <path class="ln" d="M760 110 H774" marker-end="url(#bm)"/>
+        <circle class="op" cx="790" cy="110" r="14"/><text class="t" x="790" y="115" text-anchor="middle">+</text>
+        <path class="ln" d="M804 110 H828" marker-end="url(#bm)"/>
+        <rect class="box n" x="830" y="92" width="90" height="36" rx="8"/><text class="t" x="875" y="115" text-anchor="middle">LayerNorm</text>
+        <path class="ln" d="M875 128 V170" marker-end="url(#bm)"/>
+        <text class="t" x="875" y="190" text-anchor="middle">h_i neu</text>
+        <text class="s" x="875" y="208" text-anchor="middle">96</text>
+      </svg>
+    </div>
+    <div class="formula">m_ij  = MLP_msg([h_i, h_j, e_ij])
+h_i  ← LayerNorm(h_i + MLP_upd([h_i, mean_j m_ij, max_j m_ij]))</div>
+    <p><strong>mean</strong> beschreibt die typische Nachbarschaft, <strong>max</strong> zeigt, ob irgendein Nachbar ein bestimmtes Merkmal hat. Der Residual-Pfad sorgt dafür, dass jeder Layer nur eine Korrektur addiert; das hält den Stapel aus 7 Layern stabil.</p>
+  </section>
+
+  <section>
+    <h2>Parameter</h2>
+    <div class="tbl">
+      <table>
+        <thead><tr><th>Baustein</th><th>Form</th><th style="text-align:right">Parameter</th></tr></thead>
+        <tbody>
+          <tr><td>Knoten-Encoder</td><td>10 → 96 → 96</td><td class="num">10 560</td></tr>
+          <tr><td>Kanten-Encoder</td><td>9 → 48 → 48</td><td class="num">2 928</td></tr>
+          <tr><td>7 × EdgeConvLayer</td><td>je MLP_msg + MLP_upd + LayerNorm</td><td class="num">490 560</td></tr>
+          <tr><td>Klassifikationskopf</td><td>192 → 96 → 8</td><td class="num">19 496</td></tr>
+          <tr><td>Instanz-Embedding</td><td>192 → 96 → 32</td><td class="num">21 824</td></tr>
+          <tr><td>Paar-MLP</td><td>73 → 96 → 1</td><td class="num">7 393</td></tr>
+          <tr class="total"><td>Total</td><td>ohne / mit Instanz-Kopf</td><td class="num">523 544 / 552 761</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+</body>
+</html>

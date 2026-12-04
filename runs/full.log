@@ -1,0 +1,46 @@
+train/val/test = 3200/400/400 parts, params = 383,384
+ep  0 loss 1.4181 val acc 0.8365 mIoU 0.6828 parts 100% 0.115 (10s)
+ep  1 loss 0.4547 val acc 0.9448 mIoU 0.8863 parts 100% 0.432 (9s)
+ep  2 loss 0.1845 val acc 0.9617 mIoU 0.9120 parts 100% 0.570 (8s)
+ep  3 loss 0.1594 val acc 0.9659 mIoU 0.9260 parts 100% 0.647 (9s)
+ep  4 loss 0.0966 val acc 0.9756 mIoU 0.9405 parts 100% 0.715 (9s)
+ep  5 loss 0.0888 val acc 0.9808 mIoU 0.9533 parts 100% 0.733 (8s)
+ep  6 loss 0.0748 val acc 0.9761 mIoU 0.9442 parts 100% 0.700 (8s)
+ep  7 loss 0.0681 val acc 0.9823 mIoU 0.9561 parts 100% 0.787 (9s)
+ep  8 loss 0.3184 val acc 0.3592 mIoU 0.0449 parts 100% 0.000 (9s)
+ep  9 loss 1.3037 val acc 0.8642 mIoU 0.7077 parts 100% 0.170 (8s)
+ep 10 loss 0.2477 val acc 0.9465 mIoU 0.9008 parts 100% 0.515 (8s)
+ep 11 loss 0.1142 val acc 0.9757 mIoU 0.9441 parts 100% 0.705 (8s)
+ep 12 loss 0.0805 val acc 0.9677 mIoU 0.9342 parts 100% 0.635 (8s)
+ep 13 loss 0.0720 val acc 0.9783 mIoU 0.9540 parts 100% 0.735 (8s)
+ep 14 loss 0.0635 val acc 0.9808 mIoU 0.9568 parts 100% 0.780 (8s)
+ep 15 loss 0.0597 val acc 0.9732 mIoU 0.9515 parts 100% 0.700 (8s)
+ep 16 loss 0.0521 val acc 0.9841 mIoU 0.9608 parts 100% 0.807 (8s)
+ep 17 loss 0.0453 val acc 0.9868 mIoU 0.9666 parts 100% 0.825 (8s)
+ep 18 loss 0.0457 val acc 0.9840 mIoU 0.9592 parts 100% 0.770 (8s)
+ep 19 loss 0.0410 val acc 0.9859 mIoU 0.9633 parts 100% 0.802 (8s)
+ep 20 loss 0.0360 val acc 0.9874 mIoU 0.9706 parts 100% 0.825 (8s)
+ep 21 loss 0.0341 val acc 0.9904 mIoU 0.9766 parts 100% 0.860 (8s)
+ep 22 loss 0.0324 val acc 0.9899 mIoU 0.9746 parts 100% 0.848 (8s)
+ep 23 loss 0.0311 val acc 0.9896 mIoU 0.9713 parts 100% 0.855 (8s)
+ep 24 loss 0.0283 val acc 0.9906 mIoU 0.9770 parts 100% 0.853 (9s)
+ep 25 loss 0.0276 val acc 0.9901 mIoU 0.9740 parts 100% 0.858 (9s)
+ep 26 loss 0.0259 val acc 0.9903 mIoU 0.9765 parts 100% 0.855 (9s)
+ep 27 loss 0.0249 val acc 0.9906 mIoU 0.9765 parts 100% 0.855 (8s)
+ep 28 loss 0.0245 val acc 0.9906 mIoU 0.9773 parts 100% 0.858 (8s)
+ep 29 loss 0.0242 val acc 0.9907 mIoU 0.9774 parts 100% 0.858 (9s)
+TEST {
+ "face_acc": 0.9860287230721199,
+ "miou": 0.965162281717228,
+ "part_acc": 0.84,
+ "iou": {
+  "stock": 0.9827,
+  "through_hole": 0.9339,
+  "blind_hole": 0.958,
+  "pocket": 0.977,
+  "through_slot": 0.9707,
+  "step": 0.9685,
+  "cutout": 0.9509,
+  "chamfer": 0.9796
+ }
+}

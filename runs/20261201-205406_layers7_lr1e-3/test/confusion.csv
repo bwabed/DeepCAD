@@ -1,0 +1,9 @@
+truth \ prediction,stock,through_hole,blind_hole,pocket,through_slot,step,cutout,chamfer
+stock,4375,1,0,0,0,0,21,2
+through_hole,1,328,0,0,0,0,3,0
+blind_hole,1,3,843,6,0,0,1,0
+pocket,1,1,28,3201,5,0,24,0
+through_slot,0,0,0,0,628,6,0,1
+step,0,0,0,0,5,434,0,0
+cutout,10,10,0,0,0,0,1754,0
+chamfer,17,0,0,0,0,0,0,1102
